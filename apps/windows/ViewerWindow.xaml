@@ -106,7 +106,20 @@
      <ControlTemplate><Border BorderThickness="1,0,0,0" Background="Transparent" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"/></ControlTemplate>
     </Thumb.Template>
    </Thumb>
-   <TextBlock x:Name="TranslationHeading" Grid.Column="2" Text="訳文" Margin="8,3,8,3" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+   <Grid x:Name="TranslationHeader" Grid.Column="2" ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto" SizeChanged="TranslationHeaderResized">
+    <TextBlock x:Name="TranslationHeading" TextTrimming="CharacterEllipsis" Text="訳文" Margin="8,3,8,3" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+    <StackPanel x:Name="OcrLanguageGroup" SizeChanged="TranslationHeaderResized" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Spacing="4" Margin="0,0,8,0">
+     <Button x:Name="OcrLanguage" Padding="4,0" MinHeight="28" Background="Transparent" BorderThickness="0"
+         ToolTipService.ToolTip="別の言語で読み直す">
+      <TextBlock x:Name="OcrLanguageLabel" Text="言語を選択" TextDecorations="Underline" TextTrimming="CharacterEllipsis" MaxWidth="112"/>
+      <Button.Flyout>
+       <MenuFlyout x:Name="OcrLanguageMenu" Opening="OpenOcrLanguageMenu"/>
+      </Button.Flyout>
+     </Button>
+     <TextBlock x:Name="OcrLanguageSuffix" Text="として読み取り" VerticalAlignment="Center" Visibility="Collapsed"/>
+    </StackPanel>
+    <ToggleSwitch x:Name="OcrSwitch" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" OnContent="画像から読み取り (OCR)" OffContent="画像から読み取り (OCR)" AutomationProperties.Name="画像から読み取り (OCR)" Visibility="Collapsed" Toggled="OcrChanged"/>
+   </Grid>
    <TextBox x:Name="Translation" Grid.Row="1" Grid.Column="2" Style="{StaticResource ReadingTextStyle}"
         AutomationProperties.Name="現在ページの日本語訳"/>
   </Grid>

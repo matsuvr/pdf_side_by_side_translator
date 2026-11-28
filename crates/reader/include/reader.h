@@ -10,6 +10,7 @@ typedef struct ReaderView {
     uint32_t page, count, phase;
     ReaderBytes source, translation, message, png;
     double page_width, page_height; /* PDF points, independent of raster resolution. */
+    ReaderBytes ocr_language; /* BCP 47 tag used by OCR, or und when automatically detected and unreported. */
 } ReaderView;
 /* All calls originate on the UI thread. Paths and queries are borrowed UTF-8.
    Page numbers start at one. A snapshot owns its strings and PNG until freed.
@@ -18,6 +19,8 @@ Reader *reader_new(void);
 void reader_free(Reader *);
 void reader_open(Reader *, const char *path, const char *password);
 void reader_close(Reader *);
+void reader_image_reading(Reader *, uint32_t enabled);
+void reader_ocr_language(Reader *, const char *language); /* Empty selects the platform default. */
 void reader_page(Reader *, uint32_t page);
 void reader_find(Reader *, const char *query);
 void reader_find_matching(Reader *, const char *query, uint32_t backwards, uint32_t match_case);

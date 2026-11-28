@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -24,6 +25,7 @@ public sealed partial class ViewerWindow : Window
     private uint page, count;
     private string path = "", currentSource = "", currentTranslation = "";
     private bool passwordDialogOpen;
+    private string ocrLanguageChoice = "";
 
     public ViewerWindow()
     {
@@ -76,7 +78,72 @@ public sealed partial class ViewerWindow : Window
         Title = Path.GetFileName(path) + " — " + Product;
         CloseItem.IsEnabled = true;
         Core.reader_open(reader, path, password);
+        ocrLanguageChoice = "";
+        OcrSwitch.IsOn = false;
         cpuTimer.Start();
+        Poll();
+    }
+
+    private void OcrChanged(object sender, RoutedEventArgs e)
+    {
+        if (count == 0 || reader == IntPtr.Zero) return;
+        Core.reader_image_reading(reader, OcrSwitch.IsOn ? 1u : 0u);
+        Poll();
+    }
+
+    private void TranslationHeaderResized(object sender, SizeChangedEventArgs args) => LayoutOcrHeader();
+
+    private void LayoutOcrHeader()
+    {
+        double controlsWidth = OcrLanguageGroup.DesiredSize.Width + OcrSwitch.DesiredSize.Width;
+        bool stacked = OcrLanguageGroup.Visibility == Visibility.Visible && controlsWidth > TranslationHeader.ActualWidth;
+        Grid.SetColumn(OcrSwitch, stacked ? 0 : 2);
+        Grid.SetColumnSpan(OcrSwitch, stacked ? 3 : 1);
+        Grid.SetRow(OcrSwitch, stacked ? 1 : 0);
+    }
+
+    private static readonly Dictionary<string, string> OcrLanguages = LoadOcrLanguages();
+
+    private static Dictionary<string, string> LoadOcrLanguages()
+    {
+        using var stream = typeof(ViewerWindow).Assembly.GetManifestResourceStream("OcrLanguages")!;
+        using var reader = new StreamReader(stream);
+        var languages = new Dictionary<string, string>();
+        while (reader.ReadLine() is string line)
+        {
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var fields = line.Split('\t');
+            languages.Add(fields[0], fields[2]);
+        }
+        return languages;
+    }
+
+    private void OpenOcrLanguageMenu(object sender, object args)
+    {
+        OcrLanguageMenu.Items.Clear();
+        OcrLanguageMenu.Items.Add(new MenuFlyoutItem { Text = "別の言語で読み直す", IsEnabled = false });
+        foreach (var (tag, label) in OcrLanguages)
+        {
+            var item = new MenuFlyoutItem { Text = label, IsEnabled = tag != ocrLanguageChoice };
+            AutomationProperties.SetAutomationId(item, "OcrLanguage-" + tag);
+            item.Click += (_, _) => SelectOcrLanguage(tag);
+            OcrLanguageMenu.Items.Add(item);
+        }
+        if (ocrLanguageChoice.Length != 0)
+        {
+            OcrLanguageMenu.Items.Add(new MenuFlyoutSeparator());
+            var automatic = new MenuFlyoutItem { Text = "自動判別に戻す" };
+            AutomationProperties.SetAutomationId(automatic, "OcrLanguageDefault");
+            automatic.Click += (_, _) => SelectOcrLanguage("");
+            OcrLanguageMenu.Items.Add(automatic);
+        }
+    }
+
+    private void SelectOcrLanguage(string tag)
+    {
+        if (!OcrSwitch.IsOn || count == 0 || reader == IntPtr.Zero) return;
+        ocrLanguageChoice = tag;
+        Core.reader_ocr_language(reader, tag);
         Poll();
     }
 
@@ -204,7 +271,7 @@ public sealed partial class ViewerWindow : Window
     private void SelectModel()
     {
         if (reader == IntPtr.Zero) return;
-        var filename = FilePicker.Open(WindowNative.GetWindowHandle(this), "同梱形式の翻訳モデル (*.p4x86)\0*.p4x86\0\0");
+        var filename = FilePicker.Open(WindowNative.GetWindowHandle(this), "同梱形式の翻訳モデル (*.gguf)\0*.gguf\0\0");
         if (filename is null) return;
         Core.reader_model(reader, filename);
         Poll();
@@ -229,7 +296,7 @@ public sealed partial class ViewerWindow : Window
     private void ShowAbout(object sender, RoutedEventArgs e) => _ = ShowInfo("このアプリについて",
         Product + " 0.4.0\nPDFと日本語訳を並べて読むオフラインビューアー\nBuilt with PLaMo");
     private void ShowDiagnostics(object sender, RoutedEventArgs e) => _ = ShowInfo("診断情報",
-        Product + " 0.4.0\nWindows x64 / WinUI 3\nRust / PLaMo 3 Translate 0.8B / S4 v7", true);
+        Product + " 0.4.0\nWindows x64 / WinUI 3\nRust / PLaMo 3 Translate 0.8B / Q4_K_M", true);
     private void ShowLicenses(object sender, RoutedEventArgs e)
     {
         string ReadLicense(string filename)
@@ -239,7 +306,7 @@ public sealed partial class ViewerWindow : Window
             catch (IOException) { return $"{filename} は配布 ZIP に同梱しています。"; }
             catch (UnauthorizedAccessException) { return $"{filename} を読み取れません。"; }
         }
-        _ = ShowInfo("ライセンス", ReadLicense("LICENSE") + "\n\n" + ReadLicense("PLaMo-BF16-Community-ja.txt"));
+        _ = ShowInfo("ライセンス", ReadLicense("LICENSE") + "\n\n" + ReadLicense("PLaMo-Community-ja.txt"));
     }
 
     private async System.Threading.Tasks.Task ShowInfo(string title, string text, bool offerCopy = false)
@@ -315,6 +382,14 @@ public sealed partial class ViewerWindow : Window
             if (page != view.Page) PageNumber.Text = view.Page == 0 ? "" : view.Page.ToString(CultureInfo.CurrentCulture);
             page = view.Page;
             count = view.Count;
+            OcrSwitch.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (count == 0) OcrSwitch.IsOn = false;
+            OcrLanguageGroup.Visibility = count > 0 && OcrSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+            string recognizedLanguage = view.OcrLanguage.Text();
+            bool identified = OcrLanguages.TryGetValue(recognizedLanguage, out string? languageName);
+            OcrLanguageLabel.Text = languageName ?? "言語を選択";
+            OcrLanguageSuffix.Visibility = identified ? Visibility.Visible : Visibility.Collapsed;
+            LayoutOcrHeader();
             UpdatePageCount();
             Previous.IsEnabled = PreviousItem.IsEnabled = page > 1;
             Next.IsEnabled = NextItem.IsEnabled = page < count;
@@ -327,7 +402,7 @@ public sealed partial class ViewerWindow : Window
             {
                 Phase.Idle => "PDFを開いてください。",
                 Phase.Loading => "ページを読み込み中…",
-                Phase.ReadingImage => "画像から本文を読み取り中…",
+                Phase.ReadingImage => "OCRで本文を読み取り中…",
                 Phase.Empty => "このページには読み取れる本文がありません。",
                 Phase.Password => "パスワードが必要です。",
                 _ => ""

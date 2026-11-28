@@ -42,7 +42,7 @@ def package(args):
                 run(["xcrun", "notarytool", "submit", submission, "--keychain-profile", args.notary_profile, "--wait"])
                 run(["xcrun", "stapler", "staple", bundle])
         if args.windows_cert:
-            for binary in [stage / (EXE + ".exe"), stage / "pdf_reader.dll"]:
+            for binary in [stage / (EXE + ".exe"), stage / "pdf_reader.dll", stage / "pdf_ocr.dll"]:
                 run(["signtool", "sign", "/sha1", args.windows_cert, "/fd", "SHA256", binary])
                 run(["signtool", "verify", "/pa", binary])
         archive = Path(temp) / "release.zip"

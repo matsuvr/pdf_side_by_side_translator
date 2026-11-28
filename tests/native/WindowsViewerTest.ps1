@@ -1,8 +1,9 @@
-param([Parameter(Mandatory)][string]$Exe)
+param([Parameter(Mandatory)][string]$Exe, [switch]$Scanned)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$pdf = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../fixtures/P01-simple.pdf')).Path
+$fixture = if ($Scanned) { 'P15-scanned-text.pdf' } else { 'P01-simple.pdf' }
+$pdf = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../fixtures/$fixture")).Path
 $process = Start-Process -FilePath (Resolve-Path -LiteralPath $Exe).Path -ArgumentList ('"' + $pdf + '"') -WindowStyle Hidden -PassThru
 function Control([string]$id) {
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
@@ -30,13 +31,65 @@ function WaitText([string]$expected) {
 function Click([string]$id) {
     (Control $id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+function WaitOcrMenuItem([switch]$Default) {
+    $until = (Get-Date).AddSeconds(5)
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $itemType = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::MenuItem)
+    do {
+        $pattern = if ($Default) { 'OcrLanguageDefault' } else { 'OcrLanguage-*' }
+        $items = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType) |
+            Where-Object { $_.Current.AutomationId -like $pattern }
+        if ($items) { return $items }
+        Start-Sleep -Milliseconds 50
+    } while ((Get-Date) -lt $until)
+    throw 'Timed out waiting for the OCR language menu'
+}
 try {
     $first = WaitText '3'
+    if ($Scanned -and (Control 'Status').Current.Name -notmatch 'OCR') { throw 'Missing OCR status' }
     if ($first -notmatch '[\u3040-\u30ff]') { throw 'Expected a Japanese translation' }
     $range = (Control 'Translation').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange
     $range.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $range, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
     $range.ExpandToEnclosingUnit([System.Windows.Automation.Text.TextUnit]::Character)
     Write-Output ("WinUI translation font: " + $range.GetAttributeValue([System.Windows.Automation.TextPattern]::FontNameAttribute))
+    $ocr = Control 'OcrSwitch'
+    $bounds = $ocr.Current.BoundingRectangle
+    $heading = (Control 'TranslationHeading').Current.BoundingRectangle
+    if ($bounds.Left -lt $heading.Right -or $bounds.Top -ge $heading.Bottom -or $bounds.Bottom -le $heading.Top) {
+        throw 'OCR switch must be on the right of the translation heading'
+    }
+    $toggle = $ocr.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if (Control 'OcrLanguage') { throw 'Language selector must be hidden when OCR is off' }
+    $toggle.Toggle()
+    $null = WaitText '3'
+    if ((Control 'Status').Current.Name -notmatch 'OCR') { throw 'OCR did not read the current page' }
+    $language = Control 'OcrLanguage'
+    $label = (Control 'OcrLanguageLabel').Current.Name
+    $english = -join ([char]0x82F1, [char]0x8A9E)
+    if ($Scanned -and $label -ne $english) { throw "Expected English as the scanned source language, got $label" }
+    if ($language.Current.BoundingRectangle.Right -gt $bounds.Left -or !$label) {
+        throw 'OCR language must be visible to the left of the switch'
+    }
+    Click 'OcrLanguage'
+    $options = WaitOcrMenuItem
+    $option = $options | Where-Object { $_.Current.Name -ne $label } | Select-Object -First 1
+    if (!$option) { $option = $options | Select-Object -First 1 }
+    if (!$option) { throw 'The OCR language menu has no available language' }
+    $selectedName = $option.Current.Name
+    $option.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $null = WaitText '.'
+    if ((Control 'OcrLanguageLabel').Current.Name -ne $selectedName -or (Control 'Status').Current.Name -notmatch 'OCR') {
+        throw 'Selecting a language did not update the recognizer'
+    }
+    Click 'OcrLanguage'
+    (WaitOcrMenuItem -Default).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $null = WaitText '3'
+    if ((Control 'OcrLanguageLabel').Current.Name -ne $label) { throw 'Default OCR language was not restored' }
+    Write-Output ("WinUI OCR language selection passed: " + $label + " -> " + $selectedName + " -> " + $label)
+    $toggle.Toggle()
+    if ((WaitText '3') -ne $first) { throw 'Original reading was not restored' }
     Click 'Next'
     $null = WaitText '12'
     Click 'Previous'

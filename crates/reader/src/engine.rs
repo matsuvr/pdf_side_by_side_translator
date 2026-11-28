@@ -6,9 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(windows)]
-pub const MODEL: &str = "plamo3-translate-0.8b-x86-s4tile-v7.p4x86";
-#[cfg(target_os = "macos")]
 pub const MODEL: &str = "plamo-3-translate-0.8b-Q4_K_M.gguf";
 
 pub fn bundled_model() -> Result<PathBuf, String> {
@@ -32,7 +29,7 @@ impl Translator {
         let file = File::open(path)
             .map_err(|_| format!("アプリと同じフォルダーに {MODEL} を置いてください。"))?;
         let mut bytes = Vec::new();
-        const SIZE: usize = 516_613_376;
+        const SIZE: usize = 573_126_848;
         if file.metadata().map_err(|e| e.to_string())?.len() != SIZE as u64 {
             return Err("翻訳モデルのサイズが一致しません。".into());
         }
@@ -43,7 +40,7 @@ impl Translator {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if format!("{:x}", Sha256::digest(&bytes))
-            != "aa290f1609fc0ad49811060a8499a773ababd088b9d21dc3e907c287f4fe2478"
+            != "70891ec70dc7ab4205745a38307867c2881b99239f20327927633abfe4bc9ec6"
         {
             return Err("翻訳モデルが同梱版と一致しません。".into());
         }

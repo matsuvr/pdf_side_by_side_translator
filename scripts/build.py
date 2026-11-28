@@ -46,10 +46,9 @@ def stage_reader_files(output):
     for filename in ["README.md", "LICENSE"]:
         shutil.copy2(ROOT / filename, output)
     for language in ["en", "ja"]:
-        prefix = "PLaMo-Community-" if MAC else "PLaMo-BF16-Community-"
-        shutil.copy2(ROOT / "licenses" / (prefix + language + ".txt"), output)
+        shutil.copy2(ROOT / "licenses" / ("PLaMo-Community-" + language + ".txt"), output)
     shutil.copy2(ROOT / "licenses/Rust-1.100.0-COPYRIGHT-library.html", output)
-    (output / "THIRD_PARTY_NOTICES.txt").write_text(collect(), encoding="utf-8")
+    (output / "THIRD_PARTY_NOTICES.txt").write_text(collect(output), encoding="utf-8")
 
 
 def build(output=OUTPUT):

@@ -23,7 +23,7 @@ class View(c.Structure):
     _fields_ = [("revision", c.c_uint64), ("image_id", c.c_uint64),
                 ("page", c.c_uint32), ("count", c.c_uint32), ("phase", c.c_uint32),
                 ("source", Bytes), ("translation", Bytes), ("message", Bytes), ("png", Bytes),
-                ("page_width", c.c_double), ("page_height", c.c_double)]
+                ("page_width", c.c_double), ("page_height", c.c_double), ("ocr_language", Bytes)]
 
 
 def bind(filename):

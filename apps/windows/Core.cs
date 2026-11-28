@@ -28,12 +28,15 @@ internal static class Core
         public Phase Phase;
         public Bytes Source, Translation, Message, Png;
         public double PageWidth, PageHeight;
+        public Bytes OcrLanguage;
     }
     const string Dll = "pdf_reader";
     [DllImport(Dll)] internal static extern IntPtr reader_new();
     [DllImport(Dll)] internal static extern void reader_free(IntPtr reader);
     [DllImport(Dll)] internal static extern void reader_open(IntPtr reader, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, [MarshalAs(UnmanagedType.LPUTF8Str)] string password);
     [DllImport(Dll)] internal static extern void reader_close(IntPtr reader);
+    [DllImport(Dll)] internal static extern void reader_image_reading(IntPtr reader, uint enabled);
+    [DllImport(Dll)] internal static extern void reader_ocr_language(IntPtr reader, [MarshalAs(UnmanagedType.LPUTF8Str)] string language);
     [DllImport(Dll)] internal static extern void reader_page(IntPtr reader, uint page);
     [DllImport(Dll)] internal static extern void reader_find_matching(IntPtr reader, [MarshalAs(UnmanagedType.LPUTF8Str)] string query, uint backwards, uint matchCase);
     [DllImport(Dll)] internal static extern void reader_cancel_find(IntPtr reader);

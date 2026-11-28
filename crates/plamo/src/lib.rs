@@ -1,17 +1,16 @@
 mod attention;
+mod gguf;
+mod packed;
 mod page;
-mod model;
-mod native;
 mod pool;
+mod quant;
 mod readout;
-mod s4;
 mod tokenizer;
-mod weights;
 
+use gguf::{Gguf as Weights, Tensor};
 use pool::Pool;
 use std::{io, path::Path};
 pub use tokenizer::Tokenizer;
-use weights::{Tensor, Weights};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn err(s: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
@@ -83,10 +82,7 @@ impl Plan {
                 attn_norm: decode_f32_tensor(g, &format!("blk.{i}.attn_norm.weight"))?,
                 attn_q_norm: decode_f32_tensor(g, &format!("blk.{i}.attn_q_norm.weight"))?,
                 attn_k_norm: decode_f32_tensor(g, &format!("blk.{i}.attn_k_norm.weight"))?,
-                post_attention_norm: decode_f32_tensor(
-                    g,
-                    &format!("blk.{i}.post_attention_norm"),
-                )?,
+                post_attention_norm: decode_f32_tensor(g, &format!("blk.{i}.post_attention_norm"))?,
                 ffn_norm: decode_f32_tensor(g, &format!("blk.{i}.ffn_norm.weight"))?,
                 post_ffw_norm: decode_f32_tensor(g, &format!("blk.{i}.post_ffw_norm"))?,
                 attn_qkv: clone_tensor(g, &format!("blk.{i}.attn_qkv.weight"))?,
@@ -110,7 +106,8 @@ pub struct Engine {
     pool: Pool,
     pub tokenizer: Tokenizer,
     context: usize,
-    readout: Option<readout::Readout>,
+    packed: std::collections::HashMap<usize, packed::PackedMatrix>,
+    output_head: Option<readout::ExactOutputHead>,
     fixed_prefixes: std::sync::Mutex<std::collections::HashMap<Vec<u32>, PrefixState>>,
 }
 
@@ -200,7 +197,7 @@ pub struct Session<'a> {
     gated: Vec<f32>,
     logits: Vec<f32>,
     scores: Vec<f32>,
-    acts: Vec<s4::Act>,
+    q8: Vec<quant::Q8>,
     rope: [Vec<(f32, f32)>; 2],
 }
 
@@ -223,7 +220,8 @@ fn validate_text(s: &str) -> Result<()> {
 }
 
 fn blank_translation_text(text: &str) -> bool {
-    text.chars().all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+    text.chars()
+        .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
 fn lang(s: &str) -> Result<&str> {
@@ -304,29 +302,114 @@ impl Engine {
         context: usize,
         exact: bool,
     ) -> Result<Self> {
-        Self::from_model(model::open(path.as_ref())?, threads, context, exact)
+        Self::from_model(Weights::open(path.as_ref())?, threads, context, exact)
     }
 
     fn from_model(g: Weights, threads: usize, context: usize, exact: bool) -> Result<Self> {
         if threads == 0 || threads > 256 || !(1..=32768).contains(&context) {
             return Err(err("threads must be 1..256; context must be 1..32768"));
         }
+        if g.tensors.len() != 163
+            || g.tensors.values().filter(|t| t.ty == 0).count() != 97
+            || g.tensors.values().filter(|t| t.ty == 12).count() != 49
+            || g.tensors.values().filter(|t| t.ty == 14).count() != 17
+        {
+            return Err(err("unexpected PLaMo 0.8B Q4_K_M tensor inventory"));
+        }
+        if g.s("general.architecture")? != "plamo3"
+            || g.s("general.name")? != "plamo-3-translate-0.8b"
+            || g.u("general.file_type")? != 15
+            || g.u("general.quantization_version")? != 2
+            || g.s("tokenizer.ggml.model")? != "plamo3"
+        {
+            return Err(err("expected official PLaMo 3 Translate 0.8B Q4_K_M"));
+        }
+        for (k, v) in [
+            ("block_count", 16),
+            ("embedding_length", 1536),
+            ("feed_forward_length", 6144),
+            ("attention.head_count", 16),
+            ("attention.head_count_kv", 1),
+            ("attention.key_length", 128),
+            ("attention.value_length", 128),
+            ("vocab_size", 107520),
+            ("attention.sliding_window", 2048),
+            ("attention.sliding_window_pattern", 8),
+            ("rope.scaling.original_context_length", 4096),
+        ] {
+            if g.u(&format!("plamo3.{k}"))? != v {
+                return Err(err(format!("unexpected {k}")));
+            }
+        }
+        for (k, v) in [
+            ("rope.freq_base", 1e6),
+            ("rope.freq_base_swa", 1e4),
+            ("rope.scaling.factor", 256.),
+            ("attention.layer_norm_rms_epsilon", 1e-6),
+            ("rope.scaling.yarn_beta_fast", 32.),
+            ("rope.scaling.yarn_beta_slow", 1.),
+        ] {
+            if g.float(&format!("plamo3.{k}"))? != v {
+                return Err(err(format!("unexpected {k}")));
+            }
+        }
+        if g.s("plamo3.rope.scaling.type")? != "yarn" {
+            return Err(err("expected YaRN"));
+        }
+        if !matches!(
+            g.meta.get("plamo3.rope.scaling.yarn_truncate"),
+            Some(gguf::Value::B(false))
+        ) {
+            return Err(err("unexpected rope rounding"));
+        }
+        g.tensor("token_embd.weight", &[D, V], &[12])?;
+        g.tensor("output.weight", &[D, V], &[14])?;
+        g.tensor("output_norm.weight", &[D], &[0])?;
+        for i in 0..L {
+            for (name, dims, types) in [
+                ("attn_norm.weight", vec![D], vec![0]),
+                ("attn_q_norm.weight", vec![H], vec![0]),
+                ("attn_k_norm.weight", vec![H], vec![0]),
+                ("attn_qkv.weight", vec![D, Q + 2 * H], vec![12, 14]),
+                ("attn_output.weight", vec![Q, D], vec![12, 14]),
+                ("post_attention_norm", vec![D], vec![0]),
+                ("ffn_norm.weight", vec![D], vec![0]),
+                ("ffn_up.weight", vec![D, 2 * FF], vec![12, 14]),
+                ("ffn_down.weight", vec![FF, D], vec![12, 14]),
+                ("post_ffw_norm", vec![D], vec![0]),
+            ] {
+                g.tensor(&format!("blk.{i}.{name}"), &dims, &types)?;
+            }
+        }
         let tokenizer = Tokenizer::load(&g)?;
         let plan = Plan::build(&g)?;
         let pool = Pool::new(threads)?;
-        let readout = if exact {
-            None
-        } else {
+        let mut packed = std::collections::HashMap::new();
+        let mut output_head = None;
+        if !exact {
             let _guard = pool.enter();
-            readout::Readout::build_native(&pool, &g, &plan.output)
-        };
+            output_head = readout::ExactOutputHead::build(&pool, &g, &plan.output);
+            if output_head.is_none() {
+                if let Some(out_packed) = packed::PackedMatrix::build(&pool, &g, &plan.output) {
+                    packed.insert(plan.output.offset, out_packed);
+                }
+            }
+            for lp in &plan.layers {
+                for t in [&lp.attn_qkv, &lp.attn_output, &lp.ffn_up, &lp.ffn_down] {
+                    if let Some(p) = packed::PackedMatrix::build(&pool, &g, t) {
+                        packed.insert(t.offset, p);
+                    }
+                }
+            }
+        }
         Ok(Self {
             g,
             plan,
             pool,
             tokenizer,
             context,
-            readout,
+            packed,
+            output_head,
             fixed_prefixes: Default::default(),
         })
     }
@@ -338,16 +421,20 @@ impl Engine {
         x: &[f32],
         out: &mut [f32],
         tokens: usize,
-        acts: &mut Vec<s4::Act>,
+        q_buf: &mut Vec<quant::Q8>,
     ) {
-        s4::multiply_tile_pooled(&self.pool, &self.g, t, x, out, tokens, acts);
+        if let Some(matrix) = self.packed.get(&t.offset) {
+            matrix.multiply(&self.pool, x, out, tokens, q_buf);
+        } else if t.offset == self.plan.output.offset {
+            if let Some(head) = &self.output_head {
+                head.multiply_full(&self.pool, x, out, tokens, q_buf);
+                return;
+            }
+            quant::matmul_batch_pooled(&self.pool, &self.g, t, x, out, tokens, q_buf);
+        } else {
+            quant::matmul_batch_pooled(&self.pool, &self.g, t, x, out, tokens, q_buf);
+        }
     }
-
-    /// Developer-only deterministic conversion; never invoked by the application.
-    pub fn convert_x86_model(dir: impl AsRef<Path>, output: impl AsRef<Path>) -> Result<()> {
-        model::convert(dir.as_ref(), output.as_ref())
-    }
-
     fn prefix_key(&self, r: &TranslationRequest<'_>, tokens: &[u32]) -> Option<Vec<u32>> {
         if r.context.is_some_and(|c| !c.is_empty()) || !r.glossary.is_empty() {
             return None;
@@ -434,7 +521,7 @@ impl Engine {
             gated: vec![0.; FF],
             logits: Vec::new(),
             scores: Vec::new(),
-            acts: Vec::with_capacity(FF / 256),
+            q8: Vec::with_capacity(FF / 256),
             rope: [rotary(false), rotary(true)],
         }
     }
@@ -701,7 +788,6 @@ impl Engine {
 
     fn hidden_readouts(&self, hidden: &[f32]) -> Result<Vec<u32>> {
         let count = hidden.len() / D;
-        let g = &self.g;
         let out = &self.plan.output;
         let w = &self.plan.output_norm;
         let mut norms = vec![0.; hidden.len()];
@@ -711,14 +797,18 @@ impl Engine {
         if norms.iter().any(|v| !v.is_finite()) {
             return Err(err("non-finite activation"));
         }
-        let ids: Vec<u32> = if let Some(index) = &self.readout {
+        let ids: Vec<u32> = if let Some(head) = &self.output_head {
             norms
                 .chunks_exact(D)
-                .map(|x| index.best_native(&self.pool, g, out, x))
-                .collect()
+                .map(|row| {
+                    head.exact_argmax(&self.pool, row)
+                        .ok_or_else(|| err("non-finite logits"))
+                })
+                .collect::<Result<Vec<_>>>()?
         } else {
             let mut scores = vec![0.; V * count];
-            native::multiply_tile8_pooled(&self.pool, g, out, &norms, &mut scores, count);
+            let mut q8 = Vec::with_capacity(count * (D / 256));
+            self.multiply(out, &norms, &mut scores, count, &mut q8);
             scores
                 .chunks_exact(V)
                 .map(|row| {
@@ -737,7 +827,6 @@ impl Engine {
     }
 
     fn readout_group(&self, sessions: &mut [Session], selected: &[usize]) -> Result<Vec<u32>> {
-        let g = &self.g;
         let output = &self.plan.output;
         let w = &self.plan.output_norm;
         let mut norms = Vec::with_capacity(D * selected.len());
@@ -749,14 +838,18 @@ impl Engine {
             }
             norms.extend_from_slice(&s.norm);
         }
-        let ids: Vec<u32> = if let Some(index) = &self.readout {
+        let ids: Vec<u32> = if let Some(head) = &self.output_head {
             norms
                 .chunks_exact(D)
-                .map(|x| index.best_native(&self.pool, g, output, x))
-                .collect()
+                .map(|row| {
+                    head.exact_argmax(&self.pool, row)
+                        .ok_or_else(|| err("non-finite logits"))
+                })
+                .collect::<Result<Vec<_>>>()?
         } else {
             let mut scores = vec![0.; V * selected.len()];
-            native::multiply_tile8_pooled(&self.pool, g, output, &norms, &mut scores, selected.len());
+            let mut q8 = Vec::with_capacity(selected.len() * (D / 256));
+            self.multiply(output, &norms, &mut scores, selected.len(), &mut q8);
             scores
                 .chunks_exact(V)
                 .map(|row| {
@@ -800,7 +893,7 @@ impl Engine {
         }
         let mut x = vec![0.0f32; b * D];
         for (j, &(_, t)) in items.iter().enumerate() {
-            native::row_into(g, &plan.token_embd, t as usize, &mut x[j * D..(j + 1) * D])?;
+            quant::row_into(g, &plan.token_embd, t as usize, &mut x[j * D..(j + 1) * D])?;
         }
         let mut norm = vec![0.; b * D];
         let mut qkv = vec![0.; b * (Q + 2 * H)];
@@ -808,39 +901,90 @@ impl Engine {
         let mut proj = vec![0.; b * D];
         let mut ff = vec![0.; b * 2 * FF];
         let mut gated = vec![0.; b * FF];
-        let mut batch_acts = Vec::with_capacity(b * (FF / 256));
+        let mut q8 = Vec::with_capacity(b * (FF / 256));
 
         for i in 0..L {
             let lp = &plan.layers[i];
             let full = i % 8 == 7;
-            for (src, dst) in x.chunks_exact(D).zip(norm.chunks_exact_mut(D)) {
-                rms(src, &lp.attn_norm, dst);
+            if b >= 16 && self.pool.num_threads() > 1 {
+                let x_ref: &[f32] = &x;
+                let norm_addr = norm.as_mut_ptr() as usize;
+                let w_ref: &[f32] = &lp.attn_norm;
+                let nth = self.pool.num_threads().min(b);
+                self.pool.dispatch(nth, |ith, nth| {
+                    let r_start = ith * b / nth;
+                    let r_end = (ith + 1) * b / nth;
+                    for r in r_start..r_end {
+                        let src = &x_ref[r * D..(r + 1) * D];
+                        let dst = unsafe {
+                            std::slice::from_raw_parts_mut((norm_addr as *mut f32).add(r * D), D)
+                        };
+                        rms(src, w_ref, dst);
+                    }
+                });
+            } else {
+                for (src, dst) in x.chunks_exact(D).zip(norm.chunks_exact_mut(D)) {
+                    rms(src, &lp.attn_norm, dst);
+                }
             }
-            self.multiply(&lp.attn_qkv, &norm, &mut qkv, b, &mut batch_acts);
-            let use_prefill =
-                sessions.len() == 1 && b >= 4 && b <= sessions[0].cache[i].capacity;
+            self.multiply(&lp.attn_qkv, &norm, &mut qkv, b, &mut q8);
+            let use_prefill = sessions.len() == 1 && b >= 4 && b <= sessions[0].cache[i].capacity;
             let evicted = use_prefill
                 .then(|| attention::EvictedRows::capture(&sessions[0].cache[i], &positions));
-            for (j, (row, out)) in qkv
-                .chunks_exact_mut(Q + 2 * H)
-                .zip(attn.chunks_exact_mut(Q))
-                .enumerate()
-            {
-                let pos = positions[j];
-                let session = &mut sessions[items[j].0];
-                let (q, kv) = row.split_at_mut(Q);
-                let (k, v) = kv.split_at_mut(H);
-                let table = &coeff[j][usize::from(full)];
-                for qh in q.chunks_exact_mut(H) {
-                    rms_inplace(qh, &lp.attn_q_norm);
-                    rope(qh, table);
+            if evicted.is_some() && b >= 16 && self.pool.num_threads() > 1 {
+                let qkv_addr = qkv.as_mut_ptr() as usize;
+                let q_norm: &[f32] = &lp.attn_q_norm;
+                let k_norm: &[f32] = &lp.attn_k_norm;
+                let coeff_ref = &coeff;
+                let full_idx = usize::from(full);
+                let nth = self.pool.num_threads().min(b);
+                self.pool.dispatch(nth, |ith, nth| {
+                    let r_start = ith * b / nth;
+                    let r_end = (ith + 1) * b / nth;
+                    for j in r_start..r_end {
+                        let row = unsafe {
+                            std::slice::from_raw_parts_mut(
+                                (qkv_addr as *mut f32).add(j * (Q + 2 * H)),
+                                Q + 2 * H,
+                            )
+                        };
+                        let (q, kv) = row.split_at_mut(Q);
+                        let (k, _) = kv.split_at_mut(H);
+                        let table = &coeff_ref[j][full_idx];
+                        for qh in q.chunks_exact_mut(H) {
+                            rms_inplace(qh, q_norm);
+                            rope(qh, table);
+                        }
+                        rms_inplace(k, k_norm);
+                        rope(k, table);
+                    }
+                });
+                let cache = &mut sessions[0].cache[i];
+                for (j, row) in qkv.chunks_exact(Q + 2 * H).enumerate() {
+                    cache.append(positions[j], &row[Q..Q + H], &row[Q + H..]);
                 }
-                rms_inplace(k, &lp.attn_k_norm);
-                rope(k, table);
-                let cache = &mut session.cache[i];
-                cache.append(pos, k, v);
-                if evicted.is_none() {
-                    attention::single(&self.pool, q, cache, pos, out, &mut session.scores);
+            } else {
+                for (j, (row, out)) in qkv
+                    .chunks_exact_mut(Q + 2 * H)
+                    .zip(attn.chunks_exact_mut(Q))
+                    .enumerate()
+                {
+                    let pos = positions[j];
+                    let session = &mut sessions[items[j].0];
+                    let (q, kv) = row.split_at_mut(Q);
+                    let (k, v) = kv.split_at_mut(H);
+                    let table = &coeff[j][usize::from(full)];
+                    for qh in q.chunks_exact_mut(H) {
+                        rms_inplace(qh, &lp.attn_q_norm);
+                        rope(qh, table);
+                    }
+                    rms_inplace(k, &lp.attn_k_norm);
+                    rope(k, table);
+                    let cache = &mut session.cache[i];
+                    cache.append(pos, k, v);
+                    if evicted.is_none() {
+                        attention::single(&self.pool, q, cache, pos, out, &mut session.scores);
+                    }
                 }
             }
             if let Some(evicted) = evicted {
@@ -854,15 +998,42 @@ impl Engine {
                     &mut attn,
                 );
             }
-            self.multiply(&lp.attn_output, &attn, &mut proj, b, &mut batch_acts);
-            for row in proj.chunks_exact_mut(D) {
-                rms_inplace(row, &lp.post_attention_norm);
+            self.multiply(&lp.attn_output, &attn, &mut proj, b, &mut q8);
+            if b >= 16 && self.pool.num_threads() > 1 {
+                let x_addr = x.as_mut_ptr() as usize;
+                let proj_addr = proj.as_mut_ptr() as usize;
+                let norm_addr = norm.as_mut_ptr() as usize;
+                let post_w: &[f32] = &lp.post_attention_norm;
+                let ffn_w: &[f32] = &lp.ffn_norm;
+                let nth = self.pool.num_threads().min(b);
+                self.pool.dispatch(nth, |ith, nth| {
+                    let r_start = ith * b / nth;
+                    let r_end = (ith + 1) * b / nth;
+                    for r in r_start..r_end {
+                        let xr = unsafe {
+                            std::slice::from_raw_parts_mut((x_addr as *mut f32).add(r * D), D)
+                        };
+                        let pr = unsafe {
+                            std::slice::from_raw_parts_mut((proj_addr as *mut f32).add(r * D), D)
+                        };
+                        let nr = unsafe {
+                            std::slice::from_raw_parts_mut((norm_addr as *mut f32).add(r * D), D)
+                        };
+                        rms_inplace(pr, post_w);
+                        add_inplace(xr, pr);
+                        rms(xr, ffn_w, nr);
+                    }
+                });
+            } else {
+                for row in proj.chunks_exact_mut(D) {
+                    rms_inplace(row, &lp.post_attention_norm);
+                }
+                add_inplace(&mut x, &proj);
+                for (src, dst) in x.chunks_exact(D).zip(norm.chunks_exact_mut(D)) {
+                    rms(src, &lp.ffn_norm, dst);
+                }
             }
-            add_inplace(&mut x, &proj);
-            for (src, dst) in x.chunks_exact(D).zip(norm.chunks_exact_mut(D)) {
-                rms(src, &lp.ffn_norm, dst);
-            }
-            self.multiply(&lp.ffn_up, &norm, &mut ff, b, &mut batch_acts);
+            self.multiply(&lp.ffn_up, &norm, &mut ff, b, &mut q8);
             if b >= 8 && self.pool.num_threads() > 1 {
                 let ff_ref: &[f32] = &ff;
                 let gated_addr = gated.as_mut_ptr() as usize;
@@ -873,10 +1044,7 @@ impl Engine {
                     for r in r_start..r_end {
                         let src = &ff_ref[r * 2 * FF..(r + 1) * 2 * FF];
                         let dst = unsafe {
-                            std::slice::from_raw_parts_mut(
-                                (gated_addr as *mut f32).add(r * FF),
-                                FF,
-                            )
+                            std::slice::from_raw_parts_mut((gated_addr as *mut f32).add(r * FF), FF)
                         };
                         swiglu(src, dst);
                     }
@@ -886,11 +1054,32 @@ impl Engine {
                     swiglu(src, dst);
                 }
             }
-            self.multiply(&lp.ffn_down, &gated, &mut proj, b, &mut batch_acts);
-            for row in proj.chunks_exact_mut(D) {
-                rms_inplace(row, &lp.post_ffw_norm);
+            self.multiply(&lp.ffn_down, &gated, &mut proj, b, &mut q8);
+            if b >= 16 && self.pool.num_threads() > 1 {
+                let x_addr = x.as_mut_ptr() as usize;
+                let proj_addr = proj.as_mut_ptr() as usize;
+                let post_w: &[f32] = &lp.post_ffw_norm;
+                let nth = self.pool.num_threads().min(b);
+                self.pool.dispatch(nth, |ith, nth| {
+                    let r_start = ith * b / nth;
+                    let r_end = (ith + 1) * b / nth;
+                    for r in r_start..r_end {
+                        let xr = unsafe {
+                            std::slice::from_raw_parts_mut((x_addr as *mut f32).add(r * D), D)
+                        };
+                        let pr = unsafe {
+                            std::slice::from_raw_parts_mut((proj_addr as *mut f32).add(r * D), D)
+                        };
+                        rms_inplace(pr, post_w);
+                        add_inplace(xr, pr);
+                    }
+                });
+            } else {
+                for row in proj.chunks_exact_mut(D) {
+                    rms_inplace(row, &lp.post_ffw_norm);
+                }
+                add_inplace(&mut x, &proj);
             }
-            add_inplace(&mut x, &proj);
         }
         for (j, &(which, _)) in items.iter().enumerate() {
             sessions[which].x.copy_from_slice(&x[j * D..(j + 1) * D]);
@@ -1220,10 +1409,6 @@ impl Session<'_> {
 
     /// Process prompt in bounded blocks and return the next greedy token.
     pub fn prefill(&mut self, tokens: &[u32]) -> Result<u32> {
-        self.prefill_internal(tokens, false)
-    }
-
-    fn prefill_internal(&mut self, tokens: &[u32], fast: bool) -> Result<u32> {
         if tokens.is_empty()
             || tokens.iter().any(|&t| t as usize >= V)
             || self
@@ -1237,19 +1422,20 @@ impl Session<'_> {
         for chunk in tokens.chunks(PREFILL_CHUNK) {
             self.forward_batch(chunk)?;
         }
-        self.readout(fast)
+        self.readout(false)
     }
 
     fn readout(&mut self, fast: bool) -> Result<u32> {
-        let g = &self.engine.g;
         let plan = &self.engine.plan;
         rms(&self.x, &plan.output_norm, &mut self.norm);
         if self.norm.iter().any(|v| !v.is_finite()) {
             return Err(err("non-finite output activation"));
         }
         if fast {
-            if let Some(index) = &self.engine.readout {
-                let id = index.best_native(&self.engine.pool, g, &plan.output, &self.norm);
+            if let Some(head) = &self.engine.output_head {
+                let id = head
+                    .exact_argmax(&self.engine.pool, &self.norm)
+                    .ok_or_else(|| err("non-finite logits"))?;
                 if (id as usize) >= V {
                     return Err(err("invalid output token"));
                 }
@@ -1259,13 +1445,12 @@ impl Session<'_> {
         if self.logits.len() != V {
             self.logits.resize(V, 0.0);
         }
-        native::multiply_tile8_pooled(
-            &self.engine.pool,
-            g,
+        self.engine.multiply(
             &plan.output,
             &self.norm,
             &mut self.logits,
             1,
+            &mut self.q8,
         );
         if self.logits.iter().any(|x| !x.is_finite()) {
             return Err(err("non-finite logits"));
@@ -1289,7 +1474,7 @@ impl Session<'_> {
         let e = self.engine;
         let g = &e.g;
         let plan = &e.plan;
-        native::row_into(g, &plan.token_embd, token as usize, &mut self.x)?;
+        quant::row_into(g, &plan.token_embd, token as usize, &mut self.x)?;
         let coeff = [
             rope_coeff(self.pos, &self.rope[0]),
             rope_coeff(self.pos, &self.rope[1]),
@@ -1298,7 +1483,7 @@ impl Session<'_> {
             let lp = &plan.layers[i];
             let full = i % 8 == 7;
             rms(&self.x, &lp.attn_norm, &mut self.norm);
-            e.multiply(&lp.attn_qkv, &self.norm, &mut self.qkv, 1, &mut self.acts);
+            e.multiply(&lp.attn_qkv, &self.norm, &mut self.qkv, 1, &mut self.q8);
             let (q, kv) = self.qkv.split_at_mut(Q);
             let (k, v) = kv.split_at_mut(H);
             let table = &coeff[usize::from(full)];
@@ -1310,26 +1495,21 @@ impl Session<'_> {
             rope(k, table);
             let cache = &mut self.cache[i];
             cache.append(self.pos, k, v);
-            attention::single(&e.pool, q, cache, self.pos, &mut self.attn, &mut self.scores);
-            e.multiply(
-                &lp.attn_output,
-                &self.attn,
-                &mut self.proj,
-                1,
-                &mut self.acts,
+            attention::single(
+                &e.pool,
+                q,
+                cache,
+                self.pos,
+                &mut self.attn,
+                &mut self.scores,
             );
+            e.multiply(&lp.attn_output, &self.attn, &mut self.proj, 1, &mut self.q8);
             rms_inplace(&mut self.proj, &lp.post_attention_norm);
             add_inplace(&mut self.x, &self.proj);
             rms(&self.x, &lp.ffn_norm, &mut self.norm);
-            e.multiply(&lp.ffn_up, &self.norm, &mut self.ff, 1, &mut self.acts);
+            e.multiply(&lp.ffn_up, &self.norm, &mut self.ff, 1, &mut self.q8);
             swiglu(&self.ff, &mut self.gated);
-            e.multiply(
-                &lp.ffn_down,
-                &self.gated,
-                &mut self.proj,
-                1,
-                &mut self.acts,
-            );
+            e.multiply(&lp.ffn_down, &self.gated, &mut self.proj, 1, &mut self.q8);
             rms_inplace(&mut self.proj, &lp.post_ffw_norm);
             add_inplace(&mut self.x, &self.proj);
         }
@@ -1344,6 +1524,114 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the official GGUF in OPT_GGUF_TEST_MODEL"]
+    fn packed_matrices_agree_with_official_gguf_blocks() -> Result<()> {
+        let path = std::env::var_os("OPT_GGUF_TEST_MODEL").unwrap();
+        let engine = Engine::open(Path::new(&path), 4, 256)?;
+        let _guard = engine.pool.enter();
+        let mut q8 = Vec::new();
+        for t in engine
+            .g
+            .tensors
+            .values()
+            .filter(|t| {
+                engine.packed.contains_key(&t.offset)
+                    || (t.offset == engine.plan.output.offset && engine.output_head.is_some())
+            })
+        {
+            for tokens in [1, 3, 4, 8, 9] {
+                let x: Vec<_> = (0..tokens * t.dims[0])
+                    .map(|i| (i as f32 * 0.013).sin())
+                    .collect();
+                let mut actual = vec![0.; tokens * t.dims[1]];
+                engine.multiply(t, &x, &mut actual, tokens, &mut q8);
+                let mut reference = vec![0.; actual.len()];
+                quant::matmul_batch_pooled(
+                    &engine.pool,
+                    &engine.g,
+                    t,
+                    &x,
+                    &mut reference,
+                    tokens,
+                    &mut q8,
+                );
+                for (&got, expected) in actual.iter().zip(reference) {
+                    assert!(
+                        (got - expected).abs() <= 2e-5 * (1. + expected.abs()),
+                        "type {} tokens {tokens}: {got} vs {expected}",
+                        t.ty
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the official GGUF in OPT_GGUF_TEST_MODEL"]
+    fn fast_engine_matches_exact_official_gguf_tokens() -> Result<()> {
+        let path = std::env::var_os("OPT_GGUF_TEST_MODEL").unwrap();
+        let fast = Engine::open(Path::new(&path), 8, 4096)?;
+        let exact = Engine::open_with_exact(Path::new(&path), 8, 4096, true)?;
+        let readme = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
+        )?;
+        let cases = [
+            "The device has three sensors.",
+            "The station office opens at nine o’clock.",
+            &readme[..readme.floor_char_boundary(2400)],
+        ];
+        for text in cases {
+            let req = TranslationRequest {
+                text,
+                target: "ja",
+                form: Some("plain"),
+                ..Default::default()
+            };
+            let got = fast.translate_with_options(&req, 256, false)?;
+            let want = exact.translate_with_options(&req, 256, false)?;
+            assert_eq!(got.tokens, want.tokens, "token mismatch on len={}", text.len());
+            assert_eq!(got.text, want.text);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the official GGUF in OPT_GGUF_TEST_MODEL"]
+    fn exact_output_head_has_zero_misses_vs_full_logits() -> Result<()> {
+        let path = std::env::var_os("OPT_GGUF_TEST_MODEL").unwrap();
+        let engine = Engine::open(Path::new(&path), 8, 4096)?;
+        let readme = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
+        )?;
+        let req = TranslationRequest {
+            text: &readme[..readme.floor_char_boundary(2400)],
+            target: "ja",
+            form: Some("plain"),
+            ..Default::default()
+        };
+        let ids = engine.tokenizer.encode(&req.prompt()?);
+        let _guard = engine.pool.enter();
+        let mut s = engine.session();
+        for chunk in ids.chunks(PREFILL_CHUNK) {
+            s.forward_batch(chunk)?;
+        }
+        let mut next = s.readout(false)?;
+        assert_eq!(s.readout(true)?, next, "mismatch at step 0");
+        for step in 1..=256 {
+            if [1, 2, 16].contains(&next) {
+                break;
+            }
+            let _ = s.forward(next, false, false)?;
+            let full_id = s.readout(false)?;
+            let fast_id = s.readout(true)?;
+            assert_eq!(fast_id, full_id, "mismatch at step {step}");
+            next = full_id;
+        }
+        Ok(())
+    }
 
     #[test]
     fn swiglu_accuracy() {

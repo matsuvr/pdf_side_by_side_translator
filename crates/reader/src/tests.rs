@@ -89,8 +89,22 @@ fn protected_pdf_and_rendering() {
 #[ignore = "requires the native offline text recognizer"]
 fn native_image_reading() {
     let page = open("P01-simple.pdf").image(0).unwrap();
-    let text = crate::ocr::recognize(&page).unwrap();
+    let (text, _) = crate::ocr::recognize(&page, "").unwrap();
     assert!(text.contains("3 sensors"), "{text}");
+}
+
+#[cfg(windows)]
+#[test]
+fn native_ocr_identifies_english_from_scanned_text() {
+    let doc = open("P15-scanned-text.pdf");
+    for index in 0..doc.count() {
+        assert!(doc.text(index).unwrap().is_empty());
+        let page = doc.image(index).unwrap();
+        let (text, language) = crate::ocr::recognize(&page, "").unwrap();
+        assert_eq!(language, "en", "{text}");
+        let marker = ["3 sensors", "12 samples"][index];
+        assert!(text.contains(marker), "{text}");
+    }
 }
 
 fn wait(reader: &Reader, done: impl Fn(&View) -> bool) -> View {

@@ -1,9 +1,9 @@
 use plamo3_translate_rs::{Engine, TranslationRequest};
 
 #[test]
-#[ignore = "requires the S4 model in OPT_P4X86_TEST_MODEL"]
+#[ignore = "requires the official GGUF in OPT_GGUF_TEST_MODEL"]
 fn page_translation_accepts_eos_at_the_context_boundary() {
-    let path = std::env::var_os("OPT_P4X86_TEST_MODEL").expect("set OPT_P4X86_TEST_MODEL");
+    let path = std::env::var_os("OPT_GGUF_TEST_MODEL").expect("set OPT_GGUF_TEST_MODEL");
     let request = TranslationRequest {
         text: "The device has three sensors.",
         target: "ja",

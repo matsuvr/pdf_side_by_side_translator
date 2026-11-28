@@ -43,6 +43,7 @@ pub struct View {
     pub source: Arc<str>,
     pub translation: Arc<str>,
     pub message: Arc<str>,
+    pub ocr_language: Arc<str>,
 }
 
 #[derive(Default)]
@@ -53,9 +54,16 @@ enum Search {
     Notice(Arc<str>),
 }
 
+#[derive(Clone, Default, PartialEq)]
+struct OcrMode {
+    enabled: bool,
+    language: Arc<str>,
+}
+
 struct State {
     view: View,
     search: Search,
+    ocr: OcrMode,
     automatic: bool,
     easy: bool,
     model: Option<PathBuf>,
@@ -65,6 +73,7 @@ impl Default for State {
         Self {
             view: View::default(),
             search: Search::Idle,
+            ocr: OcrMode::default(),
             automatic: true,
             easy: false,
             model: None,
@@ -126,6 +135,18 @@ impl Shared {
             ..View::default()
         };
     }
+    fn reload_source(&self, state: &mut State, id: u64) {
+        let (page, count) = (state.view.page, state.view.count);
+        let (png, image_id, size) = (
+            state.view.png.clone(),
+            state.view.image_id,
+            state.view.page_size,
+        );
+        self.load_page(state, id, page, count);
+        state.view.png = png;
+        state.view.image_id = image_id;
+        state.view.page_size = size;
+    }
     fn search_page(&self, id: u64) -> Option<u32> {
         let state = self.state.lock().unwrap();
         matches!(state.search, Search::Pending(current) if current == id).then_some(state.view.page)
@@ -171,6 +192,8 @@ enum Action {
     Open(PathBuf, String),
     Close,
     Page(u32),
+    ImageReading(bool),
+    OcrLanguage(Arc<str>),
     Find {
         query: String,
         backwards: bool,
@@ -219,7 +242,20 @@ impl Reader {
         let id = state.view.revision + 1;
         let count = state.view.count;
         match &action {
-            Action::Open(..) => self.shared.load_page(&mut state, id, 0, 0),
+            Action::Open(..) => {
+                state.ocr = OcrMode::default();
+                self.shared.load_page(&mut state, id, 0, 0);
+            }
+            Action::ImageReading(enabled) if count > 0 && state.ocr.enabled != *enabled => {
+                state.ocr.enabled = *enabled;
+                self.shared.reload_source(&mut state, id);
+            }
+            Action::OcrLanguage(language)
+                if count > 0 && state.ocr.enabled && state.ocr.language != *language =>
+            {
+                state.ocr.language = language.clone();
+                self.shared.reload_source(&mut state, id);
+            }
             Action::Close => {
                 self.shared.load_page(&mut state, id, 0, 0);
                 state.view.phase = Phase::Idle;
@@ -255,6 +291,12 @@ impl Reader {
     }
     pub fn page(&self, page: u32) {
         self.submit(Action::Page(page));
+    }
+    pub fn image_reading(&self, enabled: bool) {
+        self.submit(Action::ImageReading(enabled));
+    }
+    pub fn ocr_language(&self, language: &str) {
+        self.submit(Action::OcrLanguage(language.into()));
     }
     pub fn find(&self, query: String) {
         self.find_matching(query, false, false);
@@ -355,15 +397,21 @@ impl Drop for Reader {
 }
 
 struct CachedPage {
+    ocr: OcrMode,
+    ocr_language: Arc<str>,
     page: u32,
     png: Arc<[u8]>,
     size: (f64, f64),
     source: Arc<str>,
-    warning: Arc<str>,
+    notice: Arc<str>,
 }
 impl CachedPage {
     fn bytes(&self) -> usize {
-        self.png.len() + self.source.len() + self.warning.len()
+        self.png.len()
+            + self.source.len()
+            + self.notice.len()
+            + self.ocr.language.len()
+            + self.ocr_language.len()
     }
 }
 
@@ -371,20 +419,29 @@ fn readable(text: &str) -> bool {
     text.chars().any(|c| !c.is_whitespace() && c != '�')
 }
 
-fn read_page(shared: &Shared, id: u64, doc: &Document, page: u32) -> Result<CachedPage, String> {
+fn read_page(
+    shared: &Shared,
+    id: u64,
+    doc: &Document,
+    page: u32,
+    ocr: OcrMode,
+) -> Result<CachedPage, String> {
     let index = (page - 1) as usize;
     let image = doc.image(index)?;
     if !shared.active(id) {
         return Err("cancelled".into());
     }
     shared.update(id, |v| {
-        v.png = image.png.clone();
-        v.image_id = id;
-        v.page_size = image.size;
+        if v.png.is_empty() {
+            v.png = image.png.clone();
+            v.image_id = id;
+            v.page_size = image.size;
+        }
     });
     let mut source: Arc<str> = doc.text(index)?.into();
-    let mut warning = Arc::default();
-    if source.trim().is_empty() || source.contains('�') {
+    let mut notice = Arc::default();
+    let mut ocr_language = Arc::default();
+    if ocr.enabled || source.trim().is_empty() || source.contains('�') {
         if !shared.active(id) {
             return Err("cancelled".into());
         }
@@ -397,22 +454,28 @@ fn read_page(shared: &Shared, id: u64, doc: &Document, page: u32) -> Result<Cach
                 v.source = source.clone();
             }
         });
-        match ocr::recognize(&image) {
-            Ok(text) if readable(&text) => source = text.into(),
+        match ocr::recognize(&image, &ocr.language) {
+            Ok((text, tag)) if readable(&text) => {
+                source = text.into();
+                ocr_language = tag.into();
+                notice = "OCRで本文を読み取りました。".into();
+            }
             Ok(_) => {}
             Err(e) if source.is_empty() => return Err(e),
-            Err(e) => warning = format!("{e} PDFの埋め込み本文を使用します。").into(),
+            Err(e) => notice = format!("{e} PDFの埋め込み本文を使用します。").into(),
         }
     }
     if source.len() > SOURCE_LIMIT {
         return Err("本文が長すぎるため、このページの翻訳を省略しました。".into());
     }
     Ok(CachedPage {
+        ocr,
+        ocr_language,
         page,
         png: image.png,
         size: image.size,
         source,
-        warning,
+        notice,
     })
 }
 
@@ -459,6 +522,9 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                         return Ok(());
                     }
                     Action::Page(page) => page,
+                    Action::ImageReading(_) | Action::OcrLanguage(_) => {
+                        shared.state.lock().unwrap().view.page
+                    }
                     Action::Find {
                         query,
                         backwards,
@@ -500,24 +566,31 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                 if !shared.active(id) {
                     return Ok(());
                 }
+                let mut ocr = shared.state.lock().unwrap().ocr.clone();
+                if !ocr.enabled {
+                    ocr.language = Arc::default();
+                }
                 let cached = match recent
                     .iter()
-                    .position(|entry| entry.page == page)
+                    .position(|entry| entry.page == page && entry.ocr == ocr)
                     .and_then(|i| recent.remove(i))
                 {
                     Some(hit) => hit,
-                    None => read_page(&shared, id, doc, page)?,
+                    None => read_page(&shared, id, doc, page, ocr)?,
                 };
                 let task = {
                     let mut state = shared.state.lock().unwrap();
                     if !shared.active(id) {
                         return Ok(());
                     }
-                    state.view.png = cached.png.clone();
-                    state.view.image_id = id;
-                    state.view.page_size = cached.size;
+                    if state.view.png.is_empty() {
+                        state.view.png = cached.png.clone();
+                        state.view.image_id = id;
+                        state.view.page_size = cached.size;
+                    }
+                    state.view.ocr_language = cached.ocr_language.clone();
                     state.view.source = cached.source.clone();
-                    state.view.message = cached.warning.clone();
+                    state.view.message = cached.notice.clone();
                     state.view.revision += 1;
                     state.translation_task(id)
                 };
@@ -577,6 +650,109 @@ impl Cache {
         self.values.insert(key, value);
     }
 }
+// Inspect complete UTF-8 pieces as they arrive. A handful of repeated words
+// or punctuation in a contents table is common, so require six full periods,
+// a substantial run, and some actual text.
+fn repeating_suffix(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    (1..=240.min(bytes.len() / 6)).any(|period| {
+        let copies = 6.max(72_usize.div_ceil(period));
+        let Some(start) = bytes.len().checked_sub(period * copies) else {
+            return false;
+        };
+        let unit = &bytes[bytes.len() - period..];
+        bytes[start..]
+            .rchunks_exact(period)
+            .skip(1)
+            .all(|part| part == unit)
+            && std::str::from_utf8(unit).is_ok_and(|s| s.chars().any(char::is_alphanumeric))
+    })
+}
+
+// On a loop, discard this attempt and bisect its source. A completed half
+// stays committed while the other half is translated in a fresh context.
+fn recovery_split(source: &str) -> Option<usize> {
+    let midpoint = source.len() / 2;
+    let content = source.trim();
+    let leading = source.len() - source.trim_start().len();
+    let end_of_content = leading + content.len();
+    let boundaries = source
+        .char_indices()
+        .map(|(i, ch)| (i + ch.len_utf8(), ch))
+        .filter(|&(end, _)| leading < end && end < end_of_content);
+    let sentence = boundaries
+        .clone()
+        .filter(|&(end, ch)| {
+            matches!(ch, '\n' | '。' | '！' | '？')
+                || (matches!(ch, '.' | '!' | '?') && source[end..].starts_with(char::is_whitespace))
+        })
+        .map(|(end, _)| end)
+        .min_by_key(|i| i.abs_diff(midpoint));
+    if sentence.is_some() || content.chars().count() <= 160 {
+        return sentence;
+    }
+    // Some PDF text layers lose both newlines and punctuation. Bound the
+    // source covered by an omission even on those pages.
+    boundaries
+        .min_by_key(|&(end, ch)| {
+            let distance = end.abs_diff(midpoint);
+            (distance > content.len() / 4, !ch.is_whitespace(), distance)
+        })
+        .map(|(end, _)| end)
+}
+
+fn translate_with_recovery(
+    source: &str,
+    cancelled: impl Fn() -> bool,
+    mut generate: impl FnMut(&str, &dyn Fn() -> bool, &mut dyn FnMut(&str)) -> Result<String, String>,
+    mut preview: impl FnMut(&str),
+) -> Result<String, String> {
+    let mut pending = vec![source];
+    let mut complete = String::new();
+    while let Some(part) = pending.pop() {
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        let base = complete.len();
+        if base > 0 {
+            complete.push('\n');
+        }
+        let start = complete.len();
+        let looping = std::cell::Cell::new(false);
+        let result = generate(part, &|| looping.get() || cancelled(), &mut |chunk| {
+            if looping.get() {
+                return;
+            }
+            let old = complete.len();
+            complete.push_str(chunk);
+            for (i, ch) in chunk.char_indices() {
+                if repeating_suffix(&complete[start..old + i + ch.len_utf8()]) {
+                    looping.set(true);
+                    return;
+                }
+            }
+            preview(&complete);
+        });
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        complete.truncate(start);
+        if looping.get() {
+            if let Some(mid) = recovery_split(part) {
+                complete.truncate(base);
+                let (left, right) = part.split_at(mid);
+                pending.extend([right.trim(), left.trim()]);
+            } else {
+                complete.push_str("〔反復のため、この箇所の訳を省略〕");
+            }
+            preview(&complete);
+        } else {
+            complete.push_str(&result?);
+        }
+    }
+    Ok(complete)
+}
+
 fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf) {
     let mut model = None;
     let mut loaded_path = None;
@@ -610,24 +786,18 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
                 if !shared.active(id) {
                     return Err("cancelled".into());
                 }
-                let mut partial = String::new();
-                let mut has_text = false;
                 let mut last_publish: Option<Instant> = None;
-                let text = model.as_mut().unwrap().translate(
+                let text = translate_with_recovery(
                     &source,
-                    easy,
                     || !shared.active(id),
-                    |chunk| {
-                        partial.push_str(chunk);
-                        has_text |= !chunk.trim().is_empty();
+                    |part, stop, emit| model.as_mut().unwrap().translate(part, easy, stop, emit),
+                    |partial| {
                         let now = Instant::now();
-                        if has_text
-                            && last_publish.is_none_or(|last| {
-                                now.duration_since(last) >= Duration::from_millis(75)
-                            })
-                        {
+                        if last_publish.is_none_or(|last| {
+                            now.duration_since(last) >= Duration::from_millis(75)
+                        }) {
                             last_publish = Some(now);
-                            shared.update(id, |v| v.translation = partial.as_str().into());
+                            shared.update(id, |v| v.translation = partial.into());
                         }
                     },
                 )?;

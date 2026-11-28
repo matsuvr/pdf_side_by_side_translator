@@ -1,6 +1,6 @@
 use crate::{
     Result, err,
-    weights::{Weights, Value},
+    gguf::{Gguf as Weights, Value},
 };
 use std::collections::HashMap;
 
@@ -223,10 +223,10 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    #[ignore = "requires OPT_P4X86_TEST_MODEL pointing to the real S4 v7 model"]
+    #[ignore = "requires OPT_GGUF_TEST_MODEL pointing to the official GGUF"]
     fn multilingual_pieces_round_trip() -> Result<()> {
-        let path = PathBuf::from(std::env::var("OPT_P4X86_TEST_MODEL")?);
-        let tokenizer = Tokenizer::load(&crate::model::open(&path)?)?;
+        let path = PathBuf::from(std::env::var("OPT_GGUF_TEST_MODEL")?);
+        let tokenizer = Tokenizer::load(&Weights::open(&path)?)?;
         let samples = include_str!("../../../tests/fixtures/plamo3-language-samples.tsv");
         let mut languages = 0;
         for line in samples.lines().filter(|line| !line.starts_with('#')) {

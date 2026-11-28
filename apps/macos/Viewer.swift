@@ -1,7 +1,9 @@
 import AppKit
 import Combine
+import NaturalLanguage
 import SwiftUI
 import UniformTypeIdentifiers
+import Vision
 import ReaderCore
 
 private extension ReaderBytes {
@@ -17,6 +19,11 @@ final class Reading: ObservableObject {
     private var revision: UInt64 = 0
     private(set) var imageID: UInt64 = 0
     private var file: URL?
+    @Published var imageReading = false
+    @Published private(set) var ocrLanguageChoice = ""
+    @Published private(set) var ocrLanguage = ""
+    @Published private(set) var estimatedOcrLanguage = ""
+    private(set) lazy var ocrLanguages = (try? VNRecognizeTextRequest().supportedRecognitionLanguages()) ?? []
     @Published var image: NSImage?
     @Published var source = ""
     @Published var translation = ""
@@ -48,6 +55,8 @@ final class Reading: ObservableObject {
     func open(_ url: URL, password: String = "") {
         guard core != nil else { return }
         if password.isEmpty { documentRevision &+= 1 }
+        imageReading = false
+        ocrLanguageChoice = ""
         file = url
         title = url.lastPathComponent + " — Offline PDF Translator"
         reader_open(core, url.path, password)
@@ -57,6 +66,17 @@ final class Reading: ObservableObject {
     func go(_ number: UInt32) {
         guard number > 0, number <= count, number != page else { return }
         reader_page(core, number)
+        watch()
+    }
+    func setImageReading(_ enabled: Bool) {
+        imageReading = enabled
+        reader_image_reading(core, enabled ? 1 : 0)
+        watch()
+    }
+    func setOcrLanguage(_ tag: String) {
+        guard imageReading, count > 0 else { return }
+        ocrLanguageChoice = tag
+        reader_ocr_language(core, tag)
         watch()
     }
     func find(_ query: String) {
@@ -86,21 +106,27 @@ final class Reading: ObservableObject {
         }
         if page != view.page { page = view.page }
         if count != view.count { count = view.count }
+        let recognizedLanguage = view.ocr_language.text
         let newSource = view.source.text, newTranslation = view.translation.text
+        if ocrLanguage != recognizedLanguage || source != newSource {
+            ocrLanguage = recognizedLanguage
+            estimatedOcrLanguage = recognizedLanguage == "und" && imageReading
+                ? NLLanguageRecognizer.dominantLanguage(for: newSource)?.rawValue ?? "" : ""
+        }
         if source != newSource { source = newSource }
         if translation != newTranslation { translation = newTranslation }
         let phase = ReaderPhase(rawValue: view.phase)
         let message = view.message.text
         switch phase {
         case ReaderLoading: status = "ページを読み込み中…"
-        case ReaderReadingImage: status = "画像から本文を読み取り中…"
+        case ReaderReadingImage: status = "OCRで本文を読み取り中…"
         case ReaderTranslating: status = "日本語に翻訳中…"
         case ReaderReady: status = "完了"
         case ReaderEmpty: status = "このページには読み取れる本文がありません。"
         case ReaderPassword: needsPassword = true; status = "パスワードが必要です。"
         default: status = ""
         }
-        if !message.isEmpty { status = message }
+        if !message.isEmpty { status = status.isEmpty ? message : "\(status)　\(message)" }
         if ![ReaderLoading, ReaderReadingImage, ReaderTranslating].contains(phase) {
             timer?.invalidate()
             timer = nil
@@ -252,6 +278,60 @@ struct Viewer: View {
     @State private var password = ""
     @FocusState private var searchFocus: Bool
 
+    private func ocrLanguageName(_ tag: String) -> String {
+        Locale(identifier: "ja").localizedString(forIdentifier: tag) ?? tag
+    }
+
+    private var ocrLanguageMenu: some View {
+        let recognized = reader.ocrLanguage
+        let tag = recognized == "und" ? reader.estimatedOcrLanguage
+            : (recognized.isEmpty ? reader.ocrLanguageChoice : recognized)
+        return HStack(spacing: 4) {
+            Menu(tag.isEmpty ? "自動判別" : ocrLanguageName(tag)) {
+                ForEach(reader.ocrLanguages, id: \.self) { language in
+                    Button(ocrLanguageName(language)) { reader.setOcrLanguage(language) }
+                        .disabled(language == reader.ocrLanguageChoice)
+                }
+                if !reader.ocrLanguageChoice.isEmpty {
+                    Divider()
+                    Button("自動判別に戻す") { reader.setOcrLanguage("") }
+                }
+            }
+            .fixedSize()
+            .help("別の言語で読み直す")
+            if !tag.isEmpty && !recognized.isEmpty {
+                Text(recognized == "und" ? "（推定）" : "として読み取り").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var ocrSwitch: some View {
+        Toggle(isOn: Binding(get: { reader.imageReading }, set: reader.setImageReading)) {
+            Text("画像から読み取り (OCR)")
+        }.toggleStyle(.switch)
+    }
+
+    private var translationHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text("日本語訳").font(.headline).fixedSize()
+                Spacer()
+                if reader.count > 0 {
+                    if reader.imageReading { ocrLanguageMenu.fixedSize() }
+                    ocrSwitch.fixedSize()
+                }
+            }.frame(height: 38)
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack {
+                    Text("日本語訳").font(.headline)
+                    Spacer()
+                    if reader.imageReading { ocrLanguageMenu }
+                }
+                ocrSwitch
+            }.padding(.vertical, 6)
+        }.padding(.horizontal, 12)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -268,7 +348,7 @@ struct Viewer: View {
                 OriginalPaper(reader: reader)
                     .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("日本語訳").font(.headline).padding(.horizontal, 12).frame(height: 38)
+                    translationHeader
                     SelectableText(text: reader.translation)
                 }.frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }

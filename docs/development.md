@@ -13,22 +13,22 @@ python scripts/verify_quint.py
 
 このコマンドは仕様の型検査、シナリオテスト、固定シードによるシミュレーション、TLCでの全到達状態の検査を行います。続いて生成した操作列をRustのC ABIに渡し、Cargoのワークスペーステストを実行します。形式モデルだけを調べる場合は `--models-only` を付けます。検証範囲と反例の読み方は[形式仕様](../formal/README.md)を参照してください。
 
-Windowsの実モデルで生成上限も照合する場合は、下記の `OPT_P4X86_TEST_MODEL` を設定してから一括検証を実行します。入力PDF・OCRの応答を制御するセッションテストはモデルなしでも実行できます。
+Windowsの実モデルで生成上限も照合する場合は、下記の `OPT_GGUF_TEST_MODEL` を設定してから一括検証を実行します。入力PDF・OCRの応答を制御するセッションテストはモデルなしでも実行できます。
 
 ## Windows x64
 
-Visual StudioのMSVC x64ビルドツール、Windows SDK、.NET 8以降のSDKを使用します。WinUIと.NETランタイムはビルド時に配布フォルダーへ配置します。
+Visual StudioのMSVC x64ビルドツール、Windows SDK、.NET 11 SDK、CMake 3.24以降を使用します。初回ビルドではOCRのソースと認識データを固定リビジョンから取得します。WinUIと.NETランタイムはビルド時に配布フォルダーへ配置します。
 
 ```powershell
-python scripts/build.py --model-file G:\Models\plamo3-translate-0.8b-x86-s4tile-v7.p4x86
+python scripts/build.py --model-file G:\Models\plamo-3-translate-0.8b-Q4_K_M.gguf
 .\build\native\windows-x64\offline-pdf-translator.exe
 ```
 
-`--model-file` は開発時に検証済みモデルを配置するための引数です。省略するとアプリのみをビルドします。元のBF16から変換する場合は `scripts/convert_windows_model.py --help` を参照してください。
+`--model-file` は開発時に検証済みモデルを配置するための引数です。省略するとアプリのみをビルドします。Windows版もPFN公式のQ4_K_M GGUFを使用します。
 
 ```powershell
-$env:PDF_READER_TEST_MODEL = (Resolve-Path build/native/windows-x64/*.p4x86).Path
-$env:OPT_P4X86_TEST_MODEL = $env:PDF_READER_TEST_MODEL
+$env:PDF_READER_TEST_MODEL = (Resolve-Path build/native/windows-x64/*.gguf).Path
+$env:OPT_GGUF_TEST_MODEL = $env:PDF_READER_TEST_MODEL
 cargo test --locked --release --workspace -- --include-ignored
 powershell -NoProfile -File tests/native/WindowsViewerTest.ps1 -Exe build/native/windows-x64/offline-pdf-translator.exe
 ```

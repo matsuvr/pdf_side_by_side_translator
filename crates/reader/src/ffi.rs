@@ -33,6 +33,7 @@ pub struct ReaderView {
     png: Bytes,
     page_width: f64,
     page_height: f64,
+    ocr_language: Bytes,
 }
 unsafe fn utf8<'a>(p: *const c_char) -> Option<&'a str> {
     if p.is_null() {
@@ -69,6 +70,18 @@ pub unsafe extern "C" fn reader_open(
 pub unsafe extern "C" fn reader_close(p: *const Reader) {
     if let Some(r) = unsafe { p.as_ref() } {
         r.close();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_image_reading(p: *const Reader, enabled: u32) {
+    if let Some(r) = unsafe { p.as_ref() } {
+        r.image_reading(enabled != 0);
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_ocr_language(p: *const Reader, language: *const c_char) {
+    if let (Some(r), Some(language)) = (unsafe { p.as_ref() }, unsafe { utf8(language) }) {
+        r.ocr_language(language);
     }
 }
 #[unsafe(no_mangle)]
@@ -141,6 +154,7 @@ pub unsafe extern "C" fn reader_poll(
         },
         page_width: view.page_size.0,
         page_height: view.page_size.1,
+        ocr_language: view.ocr_language.as_bytes().into(),
     };
     Box::into_raw(Box::new(view))
 }

@@ -2,8 +2,7 @@ Offline PDF Translator
 Built with PLaMo
 
 Application source and original fixtures: MIT (LICENSE).
-Models: PLaMo Community License. The PFN BF16-derived Windows model and
-the official macOS GGUF have separately pinned revisions and license texts.
+Models: PLaMo Community License. Both platforms use the same pinned PFN Q4_K_M GGUF.
 See deps/models.json and licenses/PLaMo-*.txt.
 
 PDF rendering and extraction use hayro and its Rust dependencies, including

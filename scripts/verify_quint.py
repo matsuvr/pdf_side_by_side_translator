@@ -50,10 +50,10 @@ def verify(directory, models_only):
         cargo = ["cargo", "test", "--locked", "--release"]
         if subprocess.run([*cargo, "--workspace", "--no-fail-fast"], cwd=ROOT).returncode:
             failures.append("Rust workspace tests failed")
-        if os.environ.get("OPT_P4X86_TEST_MODEL"):
+        if os.environ.get("OPT_GGUF_TEST_MODEL"):
             if subprocess.run([*cargo, "-p", "plamo3-translate-rs", "--test", "page_limit",
                                "--", "--ignored"], cwd=ROOT).returncode:
-                failures.append("S4 model token boundary test failed")
+                failures.append("GGUF model token boundary test failed")
         if failures:
             raise RuntimeError("\n".join(failures))
 

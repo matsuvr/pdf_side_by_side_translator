@@ -4,6 +4,72 @@
 mod session {
     include!("../src/session.rs");
 
+    #[test]
+    fn skips_only_the_looping_source_and_preserves_the_following_sentence() {
+        let line = "1641年の　ヴェネツィアの\n";
+        let mut calls = Vec::new();
+        let translation = translate_with_recovery(
+            "First. Stuck. Last.",
+            || false,
+            |part, stop, emit| {
+                calls.push(part.to_string());
+                if part.contains("Stuck.") {
+                    for _ in 0..10 {
+                        for piece in ["1641年の　", "ヴェネツィアの", "\n"] {
+                            if stop() {
+                                return Err("cancelled".into());
+                            }
+                            emit(piece);
+                        }
+                    }
+                    panic!("loop never interrupted");
+                }
+                let text = if part == "First." {
+                    "最初。"
+                } else {
+                    "最後。"
+                };
+                emit(text);
+                Ok(text.into())
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            translation,
+            "最初。\n〔反復のため、この箇所の訳を省略〕\n最後。"
+        );
+        assert_eq!(calls.iter().filter(|p| p.as_str() == "First.").count(), 1);
+        assert!(!repeating_suffix(&line.repeat(3)));
+        assert!(!repeating_suffix(&"…".repeat(100)));
+        assert!(!repeating_suffix("第一章　125\n第二章　126\n第三章　127"));
+    }
+
+    #[test]
+    fn unpunctuated_pages_still_get_local_recovery() {
+        let source = "東西南北".repeat(200);
+        let mid = recovery_split(&source).unwrap();
+        assert!(source.is_char_boundary(mid));
+        assert_eq!(source[..mid].chars().count(), 400);
+        assert!(recovery_split("一行だけの項目").is_none());
+    }
+
+    #[test]
+    fn user_cancel_during_a_loop_never_retries_or_returns_partial_success() {
+        let cancelled = std::cell::Cell::new(false);
+        let result = translate_with_recovery(
+            "First. Second.",
+            || cancelled.get(),
+            |_, _, emit| {
+                emit(&"同じ一行です。\n".repeat(8));
+                cancelled.set(true);
+                Err("cancelled".into())
+            },
+            |_| {},
+        );
+        assert_eq!(result.unwrap_err(), "cancelled");
+    }
+
     // Replay the publication boundary of reader.qnt's lateTranslationTest without
     // relying on the relative speeds of PDF rendering, inference, and the UI.
     #[test]
@@ -148,8 +214,14 @@ mod document {
 }
 
 mod ocr {
-    pub fn recognize(_: &super::document::Image) -> Result<String, String> {
-        Err("test OCR failure".into())
+    pub fn recognize(
+        _: &super::document::Image,
+        language: &str,
+    ) -> Result<(String, String), String> {
+        if language.is_empty() {
+            return Err("test OCR failure".into());
+        }
+        Ok((format!("OCR text in {language}"), language.to_owned()))
     }
 }
 
@@ -194,6 +266,46 @@ fn settled(reader: &Reader) -> View {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn changing_ocr_language_uses_the_matching_source_and_translation() {
+    let reader = Reader::new("model".into()).unwrap();
+    reader.open("search".into(), String::new());
+    let embedded = settled(&reader);
+    reader.image_reading(true);
+    assert_eq!(settled(&reader).source, embedded.source);
+
+    reader.ocr_language("en-US");
+    let english = settled(&reader);
+    assert_eq!(&*english.ocr_language, "en-US");
+    assert_eq!(&*english.translation, "訳(OCR text in en-US)");
+    assert_eq!(english.image_id, embedded.image_id);
+
+    reader.ocr_language("fr-FR");
+    let french = settled(&reader);
+    assert_eq!(&*french.ocr_language, "fr-FR");
+    assert_eq!(&*french.translation, "訳(OCR text in fr-FR)");
+
+    reader.ocr_language("en-US");
+    let revisited = settled(&reader);
+    assert!(std::sync::Arc::ptr_eq(
+        &english.translation,
+        &revisited.translation
+    ));
+
+    reader.image_reading(false);
+    let restored = settled(&reader);
+    assert!(restored.ocr_language.is_empty());
+    assert!(std::sync::Arc::ptr_eq(
+        &embedded.translation,
+        &restored.translation
+    ));
+
+    reader.image_reading(true);
+    assert_eq!(settled(&reader).ocr_language, english.ocr_language);
+    reader.ocr_language("");
+    assert!(settled(&reader).ocr_language.is_empty());
 }
 
 #[test]

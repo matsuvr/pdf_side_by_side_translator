@@ -3,7 +3,7 @@ use super::*;
 /// Construct from the exact bytes whose digest was verified by the reader.
 impl Engine {
     pub fn from_snapshot(bytes: Vec<u8>, threads: usize) -> Result<Self> {
-        Self::from_model(model::from_bytes(bytes)?, threads, 32768, false)
+        Self::from_model(Weights::from_bytes(bytes)?, threads, 32768, false)
     }
 
     pub fn translate_page(&self, text: &str, cancelled: impl Fn() -> bool) -> Result<String> {
