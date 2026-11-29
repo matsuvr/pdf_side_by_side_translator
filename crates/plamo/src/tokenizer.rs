@@ -14,15 +14,24 @@ pub struct Tokenizer {
 }
 impl Tokenizer {
     pub(crate) fn load(g: &Weights) -> Result<Self> {
-        let tokens = match g.meta.get("tokenizer.ggml.tokens") {
+        Self::from_metadata(&g.meta)
+    }
+
+    /// Read the official vocabulary bundled alongside platform-specific weights.
+    pub fn from_jsonl(bytes: &[u8]) -> Result<Self> {
+        Self::from_metadata(&parse_tokenizer_jsonl(bytes)?)
+    }
+
+    fn from_metadata(meta: &HashMap<String, Value>) -> Result<Self> {
+        let tokens = match meta.get("tokenizer.ggml.tokens") {
             Some(Value::Strings(t)) => t.clone(),
             _ => return Err(err("missing tokens")),
         };
-        let scores = match g.meta.get("tokenizer.ggml.scores") {
+        let scores = match meta.get("tokenizer.ggml.scores") {
             Some(Value::Floats(t)) => t,
             _ => return Err(err("missing scores")),
         };
-        let types = match g.meta.get("tokenizer.ggml.token_type") {
+        let types = match meta.get("tokenizer.ggml.token_type") {
             Some(Value::Ints(t)) => t.clone(),
             _ => return Err(err("missing token types")),
         };
@@ -191,7 +200,7 @@ impl Tokenizer {
             i = j;
         }
     }
-    pub(crate) fn output_piece(&self, id: u32) -> Option<Vec<u8>> {
+    pub fn output_piece(&self, id: u32) -> Option<Vec<u8>> {
         let i = id as usize;
         let token = self.tokens.get(i)?;
         if matches!(self.types[i], 2 | 3 | 5) || token.starts_with("<|plamo:") { return None; }
@@ -215,6 +224,40 @@ impl Tokenizer {
         }
         Ok(String::from_utf8_lossy(&b).into_owned())
     }
+}
+
+fn parse_tokenizer_jsonl(text: &[u8]) -> Result<HashMap<String, Value>> {
+    let text = std::str::from_utf8(text)?;
+    let mut tokens = Vec::with_capacity(107520);
+    let mut scores = Vec::with_capacity(107520);
+    let mut types = Vec::with_capacity(107520);
+    for line in text.lines() {
+        if tokens.len() == 107520 {
+            return Err(err("vocab size"));
+        }
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        tokens.push(v[0].as_str().ok_or_else(|| err("token"))?.to_owned());
+        let score = v[1].as_f64().ok_or_else(|| err("score"))? as f32;
+        if !score.is_finite() {
+            return Err(err("nonfinite score"));
+        }
+        scores.push(score);
+        types.push(match v[2].as_str() {
+            Some("NORMAL") => 1,
+            Some("UNKNOWN") => 2,
+            Some("CONTROL") => 3,
+            Some("BYTE") => 6,
+            _ => return Err(err("token type")),
+        });
+    }
+    if tokens.len() != 107520 {
+        return Err(err("vocab size"));
+    }
+    Ok(HashMap::from([
+        ("tokenizer.ggml.tokens".into(), Value::Strings(tokens)),
+        ("tokenizer.ggml.scores".into(), Value::Floats(scores)),
+        ("tokenizer.ggml.token_type".into(), Value::Ints(types)),
+    ]))
 }
 
 #[cfg(test)]

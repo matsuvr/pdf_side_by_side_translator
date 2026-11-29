@@ -11,3 +11,4 @@ crate-type = ["rlib"]
 force-avx2 = [] # developer test: exercise the path without AVX512
 
 [dependencies]
+serde_json = "1"

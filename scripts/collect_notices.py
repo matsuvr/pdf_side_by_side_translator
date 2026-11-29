@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import subprocess
 from build import EXE, MAC, OUTPUT, ROOT
-from prepare_llama import REV
 
 def license_files(directory):
     names = ("license", "licence", "copying", "notice", "thirdpartynotices", "copyright")
@@ -35,11 +34,7 @@ def collect(build_output=OUTPUT):
         if label not in selected: continue
         inventory.append(label + "  " + str(p["license"]))
         add(label, license_files(Path(p["manifest_path"]).parent))
-    if MAC:
-        upstream = ROOT / ".work" / ("llama-" + REV)
-        add("llama.cpp / ggml " + REV, [upstream / "LICENSE", *license_files(upstream / "licenses")])
-        add("Apple clang compiler-rt", [ROOT / "licenses/LLVM-compiler-rt.txt"])
-    else:
+    if not MAC:
         ocr_sources = ROOT / ".work/src"
         add("Tesseract 5.5.0 / tessdata_fast (OCR recognition models)", [ocr_sources / "Tesseract/LICENSE"])
         add("Leptonica 1.85.0", [ocr_sources / "Leptonica/leptonica-license.txt"])

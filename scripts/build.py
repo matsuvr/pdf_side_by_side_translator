@@ -55,8 +55,6 @@ def build(output=OUTPUT):
     if MAC:
         if platform.machine() != "arm64":
             raise RuntimeError("Build the macOS viewer on Apple Silicon.")
-        from prepare_llama import prepare
-        prepare()
         env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="14.0")
         run(["cargo", "build", "--release", "--locked", "-p", "pdf-reader"], env=env)
         contents = output / (PRODUCT + ".app") / "Contents"
