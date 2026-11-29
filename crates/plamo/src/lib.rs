@@ -12,6 +12,22 @@ use pool::Pool;
 use std::{io, path::Path};
 pub use tokenizer::Tokenizer;
 
+pub fn recommended_threads() -> usize {
+    pool::recommended_threads()
+}
+
+pub fn backend_label() -> &'static str {
+    match packed::select_isa() {
+        #[cfg(target_arch = "x86_64")]
+        packed::Isa::Avx512Vnni => "CPU (AVX512-VNNI)",
+        #[cfg(target_arch = "x86_64")]
+        packed::Isa::AvxVnniFma => "CPU (AVX-VNNI)",
+        #[cfg(target_arch = "x86_64")]
+        packed::Isa::Avx2Fma | packed::Isa::Avx2 => "CPU (AVX2)",
+        packed::Isa::Scalar => "CPU",
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn err(s: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
     io::Error::new(io::ErrorKind::InvalidData, s.into()).into()
@@ -65,10 +81,21 @@ fn decode_f32_tensor(g: &Weights, name: &str) -> Result<Vec<f32>> {
         .get(name)
         .ok_or_else(|| err(format!("missing tensor {name}")))?;
     let bytes = g.data(t);
-    Ok(bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-        .collect())
+    match t.ty {
+        0 => Ok(bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect()),
+        1 => Ok(bytes
+            .chunks_exact(2)
+            .map(|b| quant::f16(u16::from_le_bytes([b[0], b[1]])))
+            .collect()),
+        30 => Ok(bytes
+            .chunks_exact(2)
+            .map(|b| quant::bf16(u16::from_le_bytes([b[0], b[1]])))
+            .collect()),
+        _ => Err(err(format!("unsupported norm tensor type {} for {name}", t.ty))),
+    }
 }
 
 impl Plan {
@@ -184,6 +211,18 @@ struct RopeCoeff {
     cos_s: [f32; H / 2],
 }
 
+#[derive(Default)]
+struct BatchScratch {
+    x: Vec<f32>,
+    norm: Vec<f32>,
+    qkv: Vec<f32>,
+    attn: Vec<f32>,
+    proj: Vec<f32>,
+    ff: Vec<f32>,
+    gated: Vec<f32>,
+    q8: Vec<quant::Q8>,
+}
+
 pub struct Session<'a> {
     engine: &'a Engine,
     cache: Vec<LayerCache>,
@@ -199,6 +238,7 @@ pub struct Session<'a> {
     scores: Vec<f32>,
     q8: Vec<quant::Q8>,
     rope: [Vec<(f32, f32)>; 2],
+    batch: BatchScratch,
 }
 
 #[derive(Default)]
@@ -305,24 +345,22 @@ impl Engine {
         Self::from_model(Weights::open(path.as_ref())?, threads, context, exact)
     }
 
+    pub fn context(&self) -> usize {
+        self.context
+    }
+
+    pub fn threads(&self) -> usize {
+        self.pool.num_threads()
+    }
+
     fn from_model(g: Weights, threads: usize, context: usize, exact: bool) -> Result<Self> {
         if threads == 0 || threads > 256 || !(1..=32768).contains(&context) {
             return Err(err("threads must be 1..256; context must be 1..32768"));
         }
-        if g.tensors.len() != 163
-            || g.tensors.values().filter(|t| t.ty == 0).count() != 97
-            || g.tensors.values().filter(|t| t.ty == 12).count() != 49
-            || g.tensors.values().filter(|t| t.ty == 14).count() != 17
-        {
-            return Err(err("unexpected PLaMo 0.8B Q4_K_M tensor inventory"));
-        }
         if g.s("general.architecture")? != "plamo3"
-            || g.s("general.name")? != "plamo-3-translate-0.8b"
-            || g.u("general.file_type")? != 15
-            || g.u("general.quantization_version")? != 2
             || g.s("tokenizer.ggml.model")? != "plamo3"
         {
-            return Err(err("expected official PLaMo 3 Translate 0.8B Q4_K_M"));
+            return Err(err("対応する PLaMo 3 Translate 0.8B の GGUF モデルではありません。"));
         }
         for (k, v) in [
             ("block_count", 16),
@@ -362,23 +400,25 @@ impl Engine {
         ) {
             return Err(err("unexpected rope rounding"));
         }
-        g.tensor("token_embd.weight", &[D, V], &[12])?;
-        g.tensor("output.weight", &[D, V], &[14])?;
-        g.tensor("output_norm.weight", &[D], &[0])?;
+        const NORM_TYPES: &[u32] = &[0, 1, 30];
+        const WEIGHT_TYPES: &[u32] = &[0, 1, 2, 8, 12, 13, 14, 30];
+        g.tensor("token_embd.weight", &[D, V], WEIGHT_TYPES)?;
+        g.tensor("output.weight", &[D, V], WEIGHT_TYPES)?;
+        g.tensor("output_norm.weight", &[D], NORM_TYPES)?;
         for i in 0..L {
             for (name, dims, types) in [
-                ("attn_norm.weight", vec![D], vec![0]),
-                ("attn_q_norm.weight", vec![H], vec![0]),
-                ("attn_k_norm.weight", vec![H], vec![0]),
-                ("attn_qkv.weight", vec![D, Q + 2 * H], vec![12, 14]),
-                ("attn_output.weight", vec![Q, D], vec![12, 14]),
-                ("post_attention_norm", vec![D], vec![0]),
-                ("ffn_norm.weight", vec![D], vec![0]),
-                ("ffn_up.weight", vec![D, 2 * FF], vec![12, 14]),
-                ("ffn_down.weight", vec![FF, D], vec![12, 14]),
-                ("post_ffw_norm", vec![D], vec![0]),
+                ("attn_norm.weight", vec![D], NORM_TYPES),
+                ("attn_q_norm.weight", vec![H], NORM_TYPES),
+                ("attn_k_norm.weight", vec![H], NORM_TYPES),
+                ("attn_qkv.weight", vec![D, Q + 2 * H], WEIGHT_TYPES),
+                ("attn_output.weight", vec![Q, D], WEIGHT_TYPES),
+                ("post_attention_norm", vec![D], NORM_TYPES),
+                ("ffn_norm.weight", vec![D], NORM_TYPES),
+                ("ffn_up.weight", vec![D, 2 * FF], WEIGHT_TYPES),
+                ("ffn_down.weight", vec![FF, D], WEIGHT_TYPES),
+                ("post_ffw_norm", vec![D], NORM_TYPES),
             ] {
-                g.tensor(&format!("blk.{i}.{name}"), &dims, &types)?;
+                g.tensor(&format!("blk.{i}.{name}"), &dims, types)?;
             }
         }
         let tokenizer = Tokenizer::load(&g)?;
@@ -523,6 +563,7 @@ impl Engine {
             scores: Vec::new(),
             q8: Vec::with_capacity(FF / 256),
             rope: [rotary(false), rotary(true)],
+            batch: BatchScratch::default(),
         }
     }
 
@@ -872,6 +913,19 @@ impl Engine {
         sessions: &mut [&mut Session],
         items: &[(usize, u32)],
     ) -> Result<Vec<f32>> {
+        let mut scratch = BatchScratch::default();
+        self.forward_group_with_scratch(sessions, items, &mut scratch)?;
+        let b = items.len();
+        scratch.x.truncate(b * D);
+        Ok(scratch.x)
+    }
+
+    fn forward_group_with_scratch(
+        &self,
+        sessions: &mut [&mut Session],
+        items: &[(usize, u32)],
+        scratch: &mut BatchScratch,
+    ) -> Result<()> {
         let g = &self.g;
         let plan = &self.plan;
         let b = items.len();
@@ -891,17 +945,38 @@ impl Engine {
                 rope_coeff(pos, &session.rope[1]),
             ]);
         }
-        let mut x = vec![0.0f32; b * D];
+        if scratch.x.len() < b * D {
+            scratch.x.resize(b * D, 0.0);
+        }
+        if scratch.norm.len() < b * D {
+            scratch.norm.resize(b * D, 0.0);
+        }
+        if scratch.qkv.len() < b * (Q + 2 * H) {
+            scratch.qkv.resize(b * (Q + 2 * H), 0.0);
+        }
+        if scratch.attn.len() < b * Q {
+            scratch.attn.resize(b * Q, 0.0);
+        }
+        if scratch.proj.len() < b * D {
+            scratch.proj.resize(b * D, 0.0);
+        }
+        if scratch.ff.len() < b * 2 * FF {
+            scratch.ff.resize(b * 2 * FF, 0.0);
+        }
+        if scratch.gated.len() < b * FF {
+            scratch.gated.resize(b * FF, 0.0);
+        }
+        let x = &mut scratch.x[..b * D];
         for (j, &(_, t)) in items.iter().enumerate() {
             quant::row_into(g, &plan.token_embd, t as usize, &mut x[j * D..(j + 1) * D])?;
         }
-        let mut norm = vec![0.; b * D];
-        let mut qkv = vec![0.; b * (Q + 2 * H)];
-        let mut attn = vec![0.; b * Q];
-        let mut proj = vec![0.; b * D];
-        let mut ff = vec![0.; b * 2 * FF];
-        let mut gated = vec![0.; b * FF];
-        let mut q8 = Vec::with_capacity(b * (FF / 256));
+        let norm = &mut scratch.norm[..b * D];
+        let qkv = &mut scratch.qkv[..b * (Q + 2 * H)];
+        let attn = &mut scratch.attn[..b * Q];
+        let proj = &mut scratch.proj[..b * D];
+        let ff = &mut scratch.ff[..b * 2 * FF];
+        let gated = &mut scratch.gated[..b * FF];
+        let q8 = &mut scratch.q8;
 
         for i in 0..L {
             let lp = &plan.layers[i];
@@ -927,7 +1002,7 @@ impl Engine {
                     rms(src, &lp.attn_norm, dst);
                 }
             }
-            self.multiply(&lp.attn_qkv, &norm, &mut qkv, b, &mut q8);
+            self.multiply(&lp.attn_qkv, norm, qkv, b, q8);
             let use_prefill = sessions.len() == 1 && b >= 4 && b <= sessions[0].cache[i].capacity;
             let evicted = use_prefill
                 .then(|| attention::EvictedRows::capture(&sessions[0].cache[i], &positions));
@@ -991,14 +1066,14 @@ impl Engine {
                 let session = &mut sessions[0];
                 attention::prefill(
                     &self.pool,
-                    &qkv,
+                    qkv,
                     &session.cache[i],
                     &positions,
                     &evicted,
-                    &mut attn,
+                    attn,
                 );
             }
-            self.multiply(&lp.attn_output, &attn, &mut proj, b, &mut q8);
+            self.multiply(&lp.attn_output, attn, proj, b, q8);
             if b >= 16 && self.pool.num_threads() > 1 {
                 let x_addr = x.as_mut_ptr() as usize;
                 let proj_addr = proj.as_mut_ptr() as usize;
@@ -1028,12 +1103,12 @@ impl Engine {
                 for row in proj.chunks_exact_mut(D) {
                     rms_inplace(row, &lp.post_attention_norm);
                 }
-                add_inplace(&mut x, &proj);
+                add_inplace(x, proj);
                 for (src, dst) in x.chunks_exact(D).zip(norm.chunks_exact_mut(D)) {
                     rms(src, &lp.ffn_norm, dst);
                 }
             }
-            self.multiply(&lp.ffn_up, &norm, &mut ff, b, &mut q8);
+            self.multiply(&lp.ffn_up, norm, ff, b, q8);
             if b >= 8 && self.pool.num_threads() > 1 {
                 let ff_ref: &[f32] = &ff;
                 let gated_addr = gated.as_mut_ptr() as usize;
@@ -1054,7 +1129,7 @@ impl Engine {
                     swiglu(src, dst);
                 }
             }
-            self.multiply(&lp.ffn_down, &gated, &mut proj, b, &mut q8);
+            self.multiply(&lp.ffn_down, gated, proj, b, q8);
             if b >= 16 && self.pool.num_threads() > 1 {
                 let x_addr = x.as_mut_ptr() as usize;
                 let proj_addr = proj.as_mut_ptr() as usize;
@@ -1078,7 +1153,7 @@ impl Engine {
                 for row in proj.chunks_exact_mut(D) {
                     rms_inplace(row, &lp.post_ffw_norm);
                 }
-                add_inplace(&mut x, &proj);
+                add_inplace(x, proj);
             }
         }
         for (j, &(which, _)) in items.iter().enumerate() {
@@ -1087,7 +1162,7 @@ impl Engine {
         for (session, count) in sessions.iter_mut().zip(counts) {
             session.pos += count;
         }
-        Ok(x)
+        Ok(())
     }
 }
 
@@ -1467,7 +1542,10 @@ impl Session<'_> {
     fn forward_batch(&mut self, tokens: &[u32]) -> Result<()> {
         let items = tokens.iter().map(|&t| (0, t)).collect::<Vec<_>>();
         let engine = self.engine;
-        engine.forward_group(&mut [self], &items).map(|_| ())
+        let mut scratch = std::mem::take(&mut self.batch);
+        let res = engine.forward_group_with_scratch(&mut [self], &items, &mut scratch);
+        self.batch = scratch;
+        res
     }
 
     fn forward(&mut self, token: u32, readout: bool, fast: bool) -> Result<Option<u32>> {

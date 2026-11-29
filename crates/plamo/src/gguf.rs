@@ -107,7 +107,7 @@ impl Gguf {
     pub fn open(path: &Path) -> Result<Self> {
         let f = File::open(path)?;
         let size = usize::try_from(f.metadata()?.len())?;
-        if size > 1024 * 1024 * 1024 {
+        if size > 4 * 1024 * 1024 * 1024 {
             return Err(err("model too large"));
         }
         use std::io::Read;
@@ -150,7 +150,11 @@ impl Gguf {
             let offset = r.size()?;
             let (b, sz): (usize, usize) = match ty {
                 0 => (1, 4),
+                1 | 30 => (1, 2),
+                2 => (32, 18),
+                8 => (32, 34),
                 12 => (256, 144),
+                13 => (256, 176),
                 14 => (256, 210),
                 _ => return Err(err(format!("unsupported tensor type {ty}"))),
             };

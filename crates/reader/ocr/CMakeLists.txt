@@ -1,9 +1,16 @@
 # No codecs, network client, OpenMP runtime, training tools or GUI server.
 cmake_minimum_required(VERSION 3.24)
-project(pdf_reader_ocr LANGUAGES C CXX RC)
+if(WIN32)
+    project(pdf_reader_ocr LANGUAGES C CXX RC)
+else()
+    project(pdf_reader_ocr LANGUAGES C CXX ASM)
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 find_package(Git REQUIRED)
 get_filename_component(READER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
@@ -36,6 +43,9 @@ set(Leptonica_DIR "${image_lept_config}" CACHE PATH "" FORCE)
 foreach(flag DISABLE_TIFF DISABLE_ARCHIVE DISABLE_CURL GRAPHICS_DISABLED)
     set(${flag} ON CACHE BOOL "" FORCE)
 endforeach()
+if(WIN32)
+    set(WIN32_MT_BUILD ON CACHE BOOL "" FORCE)
+endif()
 foreach(flag DISABLED_LEGACY_ENGINE OPENMP_BUILD BUILD_TRAINING_TOOLS BUILD_TESTS ENABLE_NATIVE ENABLE_LTO INSTALL_CONFIGS)
     set(${flag} OFF CACHE BOOL "" FORCE)
 endforeach()
@@ -54,10 +64,21 @@ if(MSVC)
         target_compile_options(libtesseract PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/FIintrin.h>")
     endif()
 endif()
-add_library(pdf_ocr SHARED bridge.cpp image_reading.cpp image_models.cpp)
+
+if(WIN32)
+    set(image_platform windows)
+    set(image_platform_sources image_models.cpp image_worker_windows.cpp)
+else()
+    set(image_platform macos)
+    set(image_platform_sources image_models_macos.cpp image_worker_macos.cpp)
+endif()
+
+add_library(pdf_ocr SHARED bridge.cpp image_reading.cpp ${image_platform_sources})
 target_link_libraries(pdf_ocr PRIVATE libtesseract)
 target_include_directories(pdf_ocr PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/third_party/image-tess/include")
-target_compile_options(pdf_ocr PRIVATE /utf-8)
+if(MSVC)
+    target_compile_options(pdf_ocr PRIVATE /utf-8)
+endif()
 
 set(cld_root "${OPT_DEPENDENCIES}/CLD2")
 if(NOT EXISTS "${cld_root}/public/compact_lang_det.h")
@@ -116,12 +137,22 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${image_asset_root}/deps/image_reading_languages.tsv"
     "${image_asset_root}/deps/image_reading_models.tsv" ${image_model_files})
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${image_asset_root}/scripts/image_reading_assets.py"
-    --out "${image_generated}" --model-dir "${OPT_IMAGE_MODEL_DIR}" --platform windows
+    --out "${image_generated}" --model-dir "${OPT_IMAGE_MODEL_DIR}" --platform "${image_platform}"
     COMMAND_ERROR_IS_FATAL ANY)
 target_include_directories(pdf_ocr PRIVATE "${image_generated}")
-set(image_rc "${image_generated}/windows-image-reading.rc")
-set_source_files_properties("${image_rc}" PROPERTIES OBJECT_DEPENDS "${image_model_files}")
-target_sources(pdf_ocr PRIVATE "${image_rc}")
-set_target_properties(pdf_ocr PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin"
-    ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin")
+if(WIN32)
+    set(image_rc "${image_generated}/windows-image-reading.rc")
+    set_source_files_properties("${image_rc}" PROPERTIES OBJECT_DEPENDS "${image_model_files}")
+    target_sources(pdf_ocr PRIVATE "${image_rc}")
+    set_target_properties(pdf_ocr PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin"
+        ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin")
+else()
+    set(image_asm "${image_generated}/macos-image-reading.s")
+    set_source_files_properties("${image_asm}" PROPERTIES OBJECT_DEPENDS "${image_model_files}")
+    target_sources(pdf_ocr PRIVATE "${image_asm}")
+    set_target_properties(pdf_ocr PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+        INSTALL_NAME_DIR "@rpath"
+        BUILD_WITH_INSTALL_RPATH ON)
+endif()

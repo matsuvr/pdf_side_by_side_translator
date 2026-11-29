@@ -5,8 +5,18 @@ Add-Type -AssemblyName UIAutomationTypes
 $fixture = if ($Scanned) { 'P15-scanned-text.pdf' } else { 'P01-simple.pdf' }
 $pdf = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../fixtures/$fixture")).Path
 $process = Start-Process -FilePath (Resolve-Path -LiteralPath $Exe).Path -ArgumentList ('"' + $pdf + '"') -WindowStyle Hidden -PassThru
+function MainWindow() {
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $byPid = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+    $byClass = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'WinUIDesktopWin32WindowClass')
+    $match = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.AndCondition($byPid, $byClass)))
+    if ($match) { return $match }
+    if ($process.MainWindowHandle -ne 0) { return [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle) }
+    return $null
+}
 function Control([string]$id) {
-    $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $window = MainWindow
+    if (!$window) { return $null }
     $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
     return $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
@@ -33,7 +43,7 @@ function Click([string]$id) {
 }
 function WaitOcrMenuItem([switch]$Default) {
     $until = (Get-Date).AddSeconds(5)
-    $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $window = MainWindow
     $itemType = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::MenuItem)

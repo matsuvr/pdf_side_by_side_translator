@@ -2,7 +2,8 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <Grid x:Name="Root" RowDefinitions="Auto,Auto,Auto,*,Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
-       KeyboardAcceleratorPlacementMode="Hidden">
+       KeyboardAcceleratorPlacementMode="Hidden" AllowDrop="True" DragOver="RootDragOver" Drop="RootDrop"
+       PreviewKeyDown="RootPreviewKeyDown" PreviewKeyUp="RootPreviewKeyUp" Loaded="RootLoaded">
   <Grid.Resources>
    <Style x:Key="ReadingTextStyle" TargetType="TextBox">
     <Setter Property="IsReadOnly" Value="True"/>
@@ -62,12 +63,12 @@
     <MenuFlyoutItem Text="このアプリについて" Click="ShowAbout"/>
    </MenuBarItem>
   </MenuBar>
-  <Button Grid.Row="1" Margin="8,3,8,5" Content="PDFを開く" Click="Pick"/>
+  <Button x:Name="OpenButton" Grid.Row="1" Margin="8,3,8,5" Content="PDFを開く" Click="Pick"/>
   <StackPanel x:Name="SearchBar" Grid.Row="2" Orientation="Horizontal" Spacing="6" Margin="8,0,8,6" Visibility="Collapsed" KeyDown="SearchEntered">
    <TextBox x:Name="Query" Width="180" PlaceholderText="PDF内を検索" AutomationProperties.Name="PDFの検索語"/>
    <Button Content="前へ" Click="FindPrevious" AutomationProperties.Name="前の検索結果"/>
    <Button Content="次へ" Click="FindNext" AutomationProperties.Name="次の検索結果"/>
-   <CheckBox x:Name="CaseSensitive" Content="大文字・小文字を区別"/>
+   <CheckBox x:Name="CaseSensitive" Content="英字の大文字・小文字を区別"/>
    <Button Content="×" Click="HideFind" AutomationProperties.Name="検索を閉じる"/>
   </StackPanel>
   <Grid x:Name="Panes" Grid.Row="3" ColumnDefinitions="*,6,*" RowDefinitions="Auto,*">
@@ -89,14 +90,32 @@
    </ScrollViewer>
    <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
     <Button x:Name="Previous" Content="‹" VerticalAlignment="Center" Padding="5,12" AutomationProperties.Name="前のページ" Click="Prev" IsEnabled="False"/>
-    <ScrollViewer x:Name="PaperScroll" Grid.Column="1" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+    <ScrollViewer x:Name="PaperScroll" Grid.Column="1" IsTabStop="True" AutomationProperties.Name="PDF原文"
+        HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
         VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-        Background="{ThemeResource LayerFillColorDefaultBrush}" SizeChanged="PaperViewportChanged">
-     <Canvas x:Name="PaperCanvas" Margin="8">
-      <Image x:Name="Paper" Stretch="Fill" RenderTransformOrigin="0.5,0.5" AutomationProperties.Name="現在のPDFページ">
-       <Image.RenderTransform><RotateTransform x:Name="PaperAngle"/></Image.RenderTransform>
-      </Image>
-     </Canvas>
+        Background="{ThemeResource LayerFillColorDefaultBrush}" SizeChanged="PaperViewportChanged"
+        ViewChanged="PaperScrollViewChanged" KeyDown="PaperKeyDown" RightTapped="PaperRightTapped"
+        PointerPressed="PaperPointerPressed" PointerMoved="PaperPointerMoved"
+        PointerReleased="PaperPointerReleased" PointerCaptureLost="PaperPointerCaptureLost">
+     <ScrollViewer.ContextFlyout>
+      <MenuFlyout x:Name="PaperContextMenu" Opening="PaperContextMenuOpening">
+       <MenuFlyoutItem x:Name="PaperCopyItem" Text="コピー" Click="CopyPdfSelection"/>
+       <MenuFlyoutItem x:Name="PaperSelectAllItem" Text="全選択" Click="SelectAllPdf"/>
+      </MenuFlyout>
+     </ScrollViewer.ContextFlyout>
+     <Grid>
+      <TextBlock x:Name="PaperPlaceholder" Text="PDFを開くか、ここへドロップしてください。"
+          HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16"
+          Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+      <Canvas x:Name="PaperCanvas" Margin="8" Visibility="Collapsed">
+       <Canvas x:Name="PaperHost" RenderTransformOrigin="0.5,0.5">
+        <Canvas.RenderTransform><RotateTransform x:Name="PaperAngle"/></Canvas.RenderTransform>
+        <Image x:Name="Paper" Stretch="Fill" AutomationProperties.Name="現在のPDFページ"/>
+        <Image x:Name="PaperTile" Stretch="Fill" Visibility="Collapsed" IsHitTestVisible="False"/>
+        <Canvas x:Name="HighlightLayer" IsHitTestVisible="False"/>
+       </Canvas>
+      </Canvas>
+     </Grid>
     </ScrollViewer>
     <Button x:Name="Next" Grid.Column="2" Content="›" VerticalAlignment="Center" Padding="5,12" AutomationProperties.Name="次のページ" Click="Forward" IsEnabled="False"/>
    </Grid>
@@ -120,12 +139,23 @@
     </StackPanel>
     <ToggleSwitch x:Name="OcrSwitch" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" OnContent="画像から読み取り (OCR)" OffContent="画像から読み取り (OCR)" AutomationProperties.Name="画像から読み取り (OCR)" Visibility="Collapsed" Toggled="OcrChanged"/>
    </Grid>
-   <TextBox x:Name="Translation" Grid.Row="1" Grid.Column="2" Style="{StaticResource ReadingTextStyle}"
-        AutomationProperties.Name="現在ページの日本語訳"/>
+   <Grid Grid.Row="1" Grid.Column="2">
+    <ScrollViewer x:Name="WelcomePane" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="PLaMoについて">
+     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16" Padding="24">
+      <TextBlock Text="Built with PLaMo" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+      <TextBlock Text="このアプリは株式会社Preferred Networksが提供するPLaMo-3-translate-0.8b-GGUFを利用しています"
+          TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420"/>
+      <HyperlinkButton x:Name="WelcomeLicense" Content="PLaMoコミュニティライセンス契約" HorizontalAlignment="Center"
+          AutomationProperties.Name="PLaMoコミュニティライセンス契約" Click="OpenModelLicense"/>
+     </StackPanel>
+    </ScrollViewer>
+    <TextBox x:Name="Translation" Visibility="Collapsed" Style="{StaticResource ReadingTextStyle}"
+         AutomationProperties.Name="現在ページの日本語訳"/>
+   </Grid>
   </Grid>
   <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="16" Margin="8,3">
    <TextBlock x:Name="Status" Text="PDFを開いてください。" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-   <TextBlock x:Name="CpuStatus" Grid.Column="1"/>
+   <TextBlock x:Name="CpuStatus" Grid.Column="1" ToolTipService.ToolTip="CPU: コンピューター全体の使用率（約1秒ごとの概算）"/>
    <TextBlock x:Name="TranslationStatus" Grid.Column="2"/>
   </Grid>
  </Grid>
