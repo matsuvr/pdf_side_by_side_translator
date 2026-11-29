@@ -180,18 +180,58 @@ mod win_affinity {
 type WorkFn = *const (dyn Fn(usize, usize) + Sync);
 
 #[repr(align(64))]
+struct CachePadded<T>(T);
+
+const MAX_INLINE_WORKERS: usize = 64;
+
 struct Shared {
-    // Publish generation and width together. A worker may miss generations
-    // in which it was inactive, but must never use a later generation's width.
-    task: AtomicU64,
-    done_count: AtomicUsize,
-    worker_panicked: AtomicBool,
-    sleeping: AtomicUsize,
-    session_depth: AtomicUsize,
-    shutdown: AtomicBool,
-    work_fn: UnsafeCell<Option<WorkFn>>,
-    sleep_mu: Mutex<()>,
-    sleep_cv: Condvar,
+    // Cache line 0: read-mostly dispatch header (written once by main thread, read by all workers).
+    task_line: CachePadded<(AtomicU64, UnsafeCell<Option<WorkFn>>, AtomicUsize, AtomicBool)>,
+    // Separate cache line per worker for lock-free completion signaling (eliminates 15-way lock xadd contention).
+    worker_done: [CachePadded<AtomicU64>; MAX_INLINE_WORKERS],
+    // Fallback counter for worker indices >= MAX_INLINE_WORKERS plus panic flag.
+    done_line: CachePadded<(AtomicUsize, AtomicBool)>,
+    // Sleep/wake coordination (only touched on idle transitions).
+    sleep_line: CachePadded<(AtomicUsize, Mutex<()>, Condvar)>,
+}
+
+impl Shared {
+    #[inline(always)]
+    fn task(&self) -> &AtomicU64 {
+        &self.task_line.0.0
+    }
+    #[inline(always)]
+    fn work_fn(&self) -> &UnsafeCell<Option<WorkFn>> {
+        &self.task_line.0.1
+    }
+    #[inline(always)]
+    fn session_depth(&self) -> &AtomicUsize {
+        &self.task_line.0.2
+    }
+    #[inline(always)]
+    fn shutdown(&self) -> &AtomicBool {
+        &self.task_line.0.3
+    }
+    #[inline(always)]
+    fn done_count(&self) -> &AtomicUsize {
+        &self.done_line.0.0
+    }
+    #[inline(always)]
+    fn worker_panicked(&self) -> &AtomicBool {
+        &self.done_line.0.1
+    }
+    #[inline(always)]
+    fn sleeping(&self) -> &AtomicUsize {
+        &self.sleep_line.0.0
+    }
+    #[inline(always)]
+    fn sleep_mu(&self) -> &Mutex<()> {
+        &self.sleep_line.0.1
+    }
+    #[inline(always)]
+    fn sleep_cv(&self) -> &Condvar {
+        &self.sleep_line.0.2
+    }
 }
 
 unsafe impl Send for Shared {}
@@ -218,9 +258,29 @@ impl Drop for SessionGuard<'_> {
         }
         self.pool
             .shared
-            .session_depth
+            .session_depth()
             .fetch_sub(1, Ordering::Release);
     }
+}
+
+/// Recommended thread count for CPU inference on the host topology.
+/// On hybrid Intel CPUs (P+E cores), uses all P-core logical threads (up to 16),
+/// leaving E-cores free for UI/OS responsiveness while maximizing memory bandwidth
+/// and AVX-VNNI throughput.
+pub(crate) fn recommended_threads() -> usize {
+    if let Ok(val) = std::env::var("OPT_INFERENCE_THREADS") {
+        if let Ok(n) = val.trim().parse::<usize>() {
+            if n >= 1 {
+                return n.min(64);
+            }
+        }
+    }
+    let topo = win_affinity::detect_topology();
+    if topo.hybrid && topo.n_performance_logical > 0 {
+        return topo.n_performance_logical.clamp(1, 16);
+    }
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get().saturating_sub(1).clamp(1, 16))
 }
 
 impl Pool {
@@ -237,15 +297,15 @@ impl Pool {
         };
 
         let shared = Arc::new(Shared {
-            task: AtomicU64::new(0),
-            done_count: AtomicUsize::new(0),
-            worker_panicked: AtomicBool::new(false),
-            sleeping: AtomicUsize::new(0),
-            session_depth: AtomicUsize::new(0),
-            shutdown: AtomicBool::new(false),
-            work_fn: UnsafeCell::new(None),
-            sleep_mu: Mutex::new(()),
-            sleep_cv: Condvar::new(),
+            task_line: CachePadded((
+                AtomicU64::new(0),
+                UnsafeCell::new(None),
+                AtomicUsize::new(0),
+                AtomicBool::new(false),
+            )),
+            worker_done: std::array::from_fn(|_| CachePadded(AtomicU64::new(0))),
+            done_line: CachePadded((AtomicUsize::new(0), AtomicBool::new(false))),
+            sleep_line: CachePadded((AtomicUsize::new(0), Mutex::new(()), Condvar::new())),
         });
 
         let mut pool = Self {
@@ -286,7 +346,7 @@ impl Pool {
     /// Enter a hot inference session: keeps workers spinning briefly between
     /// barriers and pins the calling thread (worker 0) to the first P-core.
     pub(crate) fn enter(&self) -> SessionGuard<'_> {
-        self.shared.session_depth.fetch_add(1, Ordering::Acquire);
+        self.shared.session_depth().fetch_add(1, Ordering::Acquire);
         let prev_affinity = self
             .topology
             .order
@@ -317,16 +377,20 @@ impl Pool {
         // done_count reaches nth - 1, strictly before `f` goes out of scope.
         let erased: WorkFn = unsafe { std::mem::transmute(trait_obj) };
         unsafe {
-            *self.shared.work_fn.get() = Some(erased);
+            *self.shared.work_fn().get() = Some(erased);
         }
-        self.shared.worker_panicked.store(false, Ordering::Relaxed);
-        self.shared.done_count.store(0, Ordering::Release);
-        let generation = (self.shared.task.load(Ordering::Relaxed) >> 16) + 1;
-        self.shared.task.store((generation << 16) | nth as u64, Ordering::SeqCst);
+        self.shared.worker_panicked().store(false, Ordering::Relaxed);
+        let overflow_target = nth.saturating_sub(MAX_INLINE_WORKERS);
+        if overflow_target > 0 {
+            self.shared.done_count().store(0, Ordering::Release);
+        }
+        let generation = (self.shared.task().load(Ordering::Relaxed) >> 16) + 1;
+        let task_word = (generation << 16) | nth as u64;
+        self.shared.task().store(task_word, Ordering::SeqCst);
 
-        if self.shared.sleeping.load(Ordering::SeqCst) > 0 {
-            let _g = self.shared.sleep_mu.lock().unwrap_or_else(|e| e.into_inner());
-            self.shared.sleep_cv.notify_all();
+        if self.shared.sleeping().load(Ordering::SeqCst) > 0 {
+            let _g = self.shared.sleep_mu().lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.sleep_cv().notify_all();
         }
 
         // Run slice 0 on the calling thread; catch panic so we always wait for
@@ -335,28 +399,38 @@ impl Pool {
             f(0, nth);
         }));
 
-        let target = nth - 1;
-        while self.shared.done_count.load(Ordering::Acquire) < target {
-            std::hint::spin_loop();
+        let inline_end = nth.min(MAX_INLINE_WORKERS);
+        for ith in 1..inline_end {
+            while self.shared.worker_done[ith].0.load(Ordering::Acquire) != generation {
+                std::hint::spin_loop();
+            }
+        }
+        if overflow_target > 0 {
+            while self.shared.done_count().load(Ordering::Acquire) < overflow_target {
+                std::hint::spin_loop();
+            }
         }
         unsafe {
-            *self.shared.work_fn.get() = None;
+            *self.shared.work_fn().get() = None;
         }
 
         if let Err(payload) = main_res {
             std::panic::resume_unwind(payload);
         }
-        assert!(!self.shared.worker_panicked.load(Ordering::Relaxed), "inference worker panicked");
+        assert!(
+            !self.shared.worker_panicked().load(Ordering::Relaxed),
+            "inference worker panicked"
+        );
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.shared.session_depth.store(0, Ordering::Release);
-        self.shared.shutdown.store(true, Ordering::SeqCst);
+        self.shared.session_depth().store(0, Ordering::Release);
+        self.shared.shutdown().store(true, Ordering::SeqCst);
         {
-            let _g = self.shared.sleep_mu.lock().unwrap_or_else(|e| e.into_inner());
-            self.shared.sleep_cv.notify_all();
+            let _g = self.shared.sleep_mu().lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.sleep_cv().notify_all();
         }
         for handle in self.workers.drain(..) {
             let _ = handle.join();
@@ -369,54 +443,69 @@ fn worker_loop(shared: &Shared, ith: usize) {
     loop {
         let mut spins = 0u32;
         let cur = loop {
-            let cur = shared.task.load(Ordering::Acquire);
+            let cur = shared.task().load(Ordering::Acquire);
             if cur != last_task {
                 break cur;
             }
-            if shared.shutdown.load(Ordering::Acquire) {
+            if shared.shutdown().load(Ordering::Acquire) {
                 return;
             }
-            if shared.session_depth.load(Ordering::Relaxed) > 0 && spins < SPIN_LIMIT {
+            if shared.session_depth().load(Ordering::Relaxed) > 0 && spins < SPIN_LIMIT {
                 spins += 1;
                 std::hint::spin_loop();
             } else {
-                let mut guard = shared.sleep_mu.lock().unwrap_or_else(|e| e.into_inner());
-                shared.sleeping.fetch_add(1, Ordering::SeqCst);
+                let mut guard = shared.sleep_mu().lock().unwrap_or_else(|e| e.into_inner());
+                shared.sleeping().fetch_add(1, Ordering::SeqCst);
                 let found = loop {
-                    let cur = shared.task.load(Ordering::SeqCst);
-                    if cur != last_task || shared.shutdown.load(Ordering::SeqCst) {
+                    let cur = shared.task().load(Ordering::SeqCst);
+                    if cur != last_task || shared.shutdown().load(Ordering::SeqCst) {
                         break cur;
                     }
                     guard = shared
-                        .sleep_cv
+                        .sleep_cv()
                         .wait(guard)
                         .unwrap_or_else(|e| e.into_inner());
                 };
-                shared.sleeping.fetch_sub(1, Ordering::SeqCst);
+                shared.sleeping().fetch_sub(1, Ordering::SeqCst);
                 drop(guard);
                 if found != last_task {
                     break found;
                 }
-                if shared.shutdown.load(Ordering::Acquire) {
+                if shared.shutdown().load(Ordering::Acquire) {
                     return;
                 }
             }
         };
 
         last_task = cur;
+        let generation = cur >> 16;
         let active = cur as u16 as usize;
         if ith < active {
-            struct DoneGuard<'a>(&'a AtomicUsize);
+            struct DoneGuard<'a> {
+                shared: &'a Shared,
+                ith: usize,
+                generation: u64,
+            }
             impl Drop for DoneGuard<'_> {
                 fn drop(&mut self) {
-                    self.0.fetch_add(1, Ordering::Release);
+                    if self.ith < MAX_INLINE_WORKERS {
+                        self.shared.worker_done[self.ith]
+                            .0
+                            .store(self.generation, Ordering::Release);
+                    } else {
+                        self.shared.done_count().fetch_add(1, Ordering::Release);
+                    }
                 }
             }
-            let _done = DoneGuard(&shared.done_count);
-            let f_ptr = unsafe { (*shared.work_fn.get()).unwrap_unchecked() };
+            let _done = DoneGuard {
+                shared,
+                ith,
+                generation,
+            };
+            let f_ptr = unsafe { (*shared.work_fn().get()).unwrap_unchecked() };
             let f: &(dyn Fn(usize, usize) + Sync) = unsafe { &*f_ptr };
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(ith, active))).is_err() {
-                shared.worker_panicked.store(true, Ordering::Relaxed);
+                shared.worker_panicked().store(true, Ordering::Relaxed);
             }
         }
     }

@@ -8,7 +8,7 @@ use super::{H, LayerCache, Q};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const HEADS: usize = Q / H;
-const MAX_DECODE_CHUNKS: usize = 8;
+const MAX_DECODE_CHUNKS: usize = 16;
 const PARTIAL_STRIDE: usize = 2 + H; // M, S, VKQ[128]
 const DECODE_BLOCK: usize = 64;
 const PREFILL_Q_TILE: usize = 4;

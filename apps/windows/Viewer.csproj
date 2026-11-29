@@ -14,9 +14,10 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../../resources/app-icon.ico</ApplicationIcon>
     <AssemblyName>offline-pdf-translator</AssemblyName>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <RootNamespace>OfflinePdf</RootNamespace>
     <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>

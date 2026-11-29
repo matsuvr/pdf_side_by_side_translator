@@ -67,17 +67,17 @@ mod session {
             },
             |_| {},
         );
-        assert_eq!(result.unwrap_err(), "cancelled");
+        assert_eq!(result.unwrap_err().reason, "cancelled");
     }
 
-    // Replay the publication boundary of reader.qnt's lateTranslationTest without
-    // relying on the relative speeds of PDF rendering, inference, and the UI.
     #[test]
     fn delayed_reply_after_revisiting_same_page() {
         let (tx, requests) = mpsc::channel();
         let reader = Reader {
             shared: Arc::new(Shared {
                 generation: AtomicU64::new(0),
+                tile_generation: AtomicU64::new(0),
+                use_ocr_worker: AtomicBool::new(false),
                 state: Mutex::new(State {
                     view: View {
                         page: 1,
@@ -105,8 +105,6 @@ mod session {
 
     #[test]
     fn search_miss_during_translation_accepts_the_original_reply() {
-        // Keep the PDF worker running and hold its translation request until
-        // after Find. A miss must neither cancel nor resubmit that request.
         let (tx, requests) = mpsc::channel();
         let (tasks, translations) = mpsc::channel();
         let shared = Arc::new(Shared::default());
@@ -161,6 +159,80 @@ mod document {
 
     pub const SOURCE_LIMIT: usize = 256 * 1024;
     pub static SMALL_PAGE_RENDERS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct PdfRect {
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+    }
+    #[derive(Clone, Debug)]
+    pub struct TextPiece {
+        pub byte_start: usize,
+        pub byte_end: usize,
+        pub rect: PdfRect,
+    }
+    #[derive(Clone, Default)]
+    pub struct PageLayout {
+        pub text: Arc<str>,
+        pub pieces: Vec<TextPiece>,
+    }
+    impl PageLayout {
+        pub fn hit_test(&self, _x: f64, _y: f64, _require_near: bool) -> Option<usize> {
+            None
+        }
+        pub fn selection_text(&self, a: usize, b: usize) -> String {
+            let lo = a.min(b).min(self.text.len());
+            let hi = a.max(b).min(self.text.len());
+            self.text[lo..hi].to_owned()
+        }
+        pub fn selection_rects(&self, a: usize, b: usize) -> Vec<PdfRect> {
+            if a == b {
+                return Vec::new();
+            }
+            vec![PdfRect {
+                x: 10.0 + a as f64,
+                y: 20.0,
+                width: 40.0,
+                height: 12.0,
+            }]
+        }
+        pub fn find_in_page(
+            &self,
+            query: &str,
+            cursor: usize,
+            backwards: bool,
+            match_case: bool,
+        ) -> Option<(usize, usize)> {
+            if query.is_empty() || self.text.is_empty() {
+                return None;
+            }
+            let hay = if match_case {
+                self.text.to_string()
+            } else {
+                self.text.to_lowercase()
+            };
+            let needle = if match_case {
+                query.to_owned()
+            } else {
+                query.to_lowercase()
+            };
+            let pos = if backwards {
+                hay[..cursor.min(hay.len())].rfind(&needle)?
+            } else {
+                let start = cursor.min(hay.len());
+                start + hay[start..].find(&needle)?
+            };
+            Some((pos, pos + needle.len()))
+        }
+    }
+    pub struct RenderedTile {
+        pub png: Arc<[u8]>,
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+    }
     pub struct Document(String);
     pub struct Image {
         pub png: Arc<[u8]>,
@@ -175,14 +247,15 @@ mod document {
         pub fn open(path: &Path, _: &str) -> Result<Self, OpenError> {
             match path.to_str() {
                 Some(
-                    name @ ("damaged" | "blank" | "replacement-marks" | "oversize" | "search"),
+                    name @ ("damaged" | "blank" | "replacement-marks" | "oversize" | "search"
+                    | "multi-match" | "und-doc"),
                 ) => Ok(Self(name.to_owned())),
                 Some("locked") => Err(OpenError::Password),
                 _ => Err(OpenError::Message("unknown test document".into())),
             }
         }
         pub fn count(&self) -> usize {
-            if matches!(self.0.as_str(), "damaged" | "oversize") {
+            if matches!(self.0.as_str(), "damaged" | "oversize" | "multi-match") {
                 2
             } else {
                 1
@@ -197,66 +270,151 @@ mod document {
                 ("oversize", 1) => 24 * 1024 * 1024 + 1,
                 _ => 1,
             };
+            let marker = if self.0 == "und-doc" { 99u8 } else { 0u8 };
             Ok(Image {
-                png: vec![0; size].into(),
+                png: vec![marker; size].into(),
                 size: (612.0, 792.0),
             })
         }
-        pub fn text(&self, page: usize) -> Result<String, String> {
-            Ok(match self.0.as_str() {
-                "damaged" if page == 0 => "Readable embedded text �".to_owned(),
+        pub fn render_tile(
+            &self,
+            _: usize,
+            _: f64,
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+        ) -> Result<RenderedTile, String> {
+            Ok(RenderedTile {
+                png: vec![1, 2, 3].into(),
+                x,
+                y,
+                width,
+                height,
+            })
+        }
+        pub fn layout(&self, page: usize) -> Result<PageLayout, String> {
+            let text = match self.0.as_str() {
+                "damaged" if page == 0 => "Readable embedded text \u{fffd}".to_owned(),
                 "blank" => String::new(),
-                "replacement-marks" => " �\n� ".to_owned(),
+                "replacement-marks" => " \u{fffd}\n\u{fffd} ".to_owned(),
+                "multi-match" if page == 0 => "alpha beta alpha gamma".to_owned(),
+                "multi-match" => "second alpha page".to_owned(),
                 _ => format!("PDF page {page}"),
+            };
+            Ok(PageLayout {
+                text: text.into(),
+                pieces: Vec::new(),
             })
         }
     }
 }
 
 mod ocr {
+    #[derive(Clone, Debug, Default)]
+    pub struct OcrOutcome {
+        pub text: String,
+        pub language: String,
+        pub candidates: String,
+        pub script_detected: bool,
+    }
+    #[derive(Debug)]
+    pub enum OcrError {
+        Cancelled,
+        Message(String),
+    }
     pub fn recognize(
-        _: &super::document::Image,
+        image: &super::document::Image,
         language: &str,
-    ) -> Result<(String, String), String> {
-        if language.is_empty() {
-            return Err("test OCR failure".into());
+        rotation: u16,
+        _: bool,
+        _: impl Fn() -> bool,
+    ) -> Result<OcrOutcome, OcrError> {
+        if language.is_empty() && image.png.first() == Some(&99) {
+            return Ok(OcrOutcome {
+                text: "ambiguous".into(),
+                language: "und".into(),
+                candidates: "en,de,nl".into(),
+                script_detected: true,
+            });
         }
-        Ok((format!("OCR text in {language}"), language.to_owned()))
+        if language.is_empty() {
+            return Err(OcrError::Message("test OCR failure".into()));
+        }
+        Ok(OcrOutcome {
+            text: if rotation == 0 {
+                format!("OCR text in {language}")
+            } else {
+                format!("OCR text in {language} rot{rotation}")
+            },
+            language: language.to_owned(),
+            candidates: "en,fr".into(),
+            script_detected: true,
+        })
     }
 }
 
 mod engine {
     use std::path::Path;
-    pub struct Translator;
+    #[derive(Clone)]
+    pub struct ModelInfo {
+        pub backend: &'static str,
+        pub context: u32,
+        pub threads: u32,
+        pub digest: [u8; 32],
+    }
+    pub struct Translator {
+        info: ModelInfo,
+        fail_mid_stream: bool,
+    }
     impl Translator {
         pub fn open(path: &Path) -> Result<Self, String> {
             if path.ends_with("bad-model") {
                 Err("invalid model".into())
             } else {
-                Ok(Self)
+                let mut digest = [0u8; 32];
+                for (i, b) in path.to_string_lossy().as_bytes().iter().take(32).enumerate() {
+                    digest[i] = *b;
+                }
+                Ok(Self {
+                    info: ModelInfo {
+                        backend: "CPU",
+                        context: 32768,
+                        threads: 4,
+                        digest,
+                    },
+                    fail_mid_stream: path.ends_with("limit-model"),
+                })
             }
+        }
+        pub fn info(&self) -> &ModelInfo {
+            &self.info
         }
         pub fn translate(
             &mut self,
             source: &str,
             easy: bool,
             _: impl Fn() -> bool,
-            _: impl FnMut(&str),
+            mut emit: impl FnMut(&str),
         ) -> Result<String, String> {
+            if self.fail_mid_stream {
+                emit("途中までの訳文");
+                return Err("ページの翻訳が生成上限に達しました。".into());
+            }
             let style = if easy { "やさしい訳" } else { "訳" };
             Ok(format!("{style}({source})"))
         }
     }
 }
 
-use session::{Phase, Reader, View};
+use session::{PagePosition, Phase, Reader, View};
 use std::time::{Duration, Instant};
 
 fn settled(reader: &Reader) -> View {
     let start = Instant::now();
     loop {
         if let Some(v) = reader.view(u64::MAX)
-            && matches!(v.phase, Phase::Ready | Phase::Error | Phase::Empty)
+            && matches!(v.phase, Phase::Ready | Phase::Error | Phase::Empty | Phase::Paused)
         {
             return v;
         }
@@ -294,6 +452,10 @@ fn changing_ocr_language_uses_the_matching_source_and_translation() {
         &revisited.translation
     ));
 
+    reader.rotation(90);
+    let rotated = settled(&reader);
+    assert_eq!(&*rotated.translation, "訳(OCR text in en-US rot90)");
+
     reader.image_reading(false);
     let restored = settled(&reader);
     assert!(restored.ocr_language.is_empty());
@@ -309,13 +471,106 @@ fn changing_ocr_language_uses_the_matching_source_and_translation() {
 }
 
 #[test]
+fn undetermined_ocr_language_holds_translation_and_reports_candidates() {
+    let reader = Reader::new("model".into()).unwrap();
+    reader.open("und-doc".into(), String::new());
+    assert_eq!(settled(&reader).phase, Phase::Ready);
+    reader.image_reading(true);
+    let held = settled(&reader);
+    assert_eq!(held.phase, Phase::Paused);
+    assert!(held.ocr_pending_language);
+    assert_eq!(&*held.ocr_language, "und");
+    assert_eq!(&*held.ocr_candidates, "en,de,nl");
+    assert!(held.translation.is_empty());
+    assert!(held.message.contains("言語の自動判定に失敗"));
+
+    reader.ocr_language("de");
+    let resolved = settled(&reader);
+    assert_eq!(resolved.phase, Phase::Ready);
+    assert!(!resolved.ocr_pending_language);
+    assert_eq!(&*resolved.translation, "訳(OCR text in de)");
+}
+
+#[test]
+fn partial_translation_is_preserved_when_generation_fails_mid_stream() {
+    let reader = Reader::new("limit-model".into()).unwrap();
+    reader.open("search".into(), String::new());
+    let failed = settled(&reader);
+    assert_eq!(failed.phase, Phase::Error);
+    assert!(failed.translation.contains("途中までの訳文"));
+    assert!(failed.translation.contains("生成上限"));
+    assert!(failed.translation.contains("このページの翻訳は未完了です"));
+}
+
+#[test]
+fn intra_page_search_steps_through_multiple_matches_and_wraps() {
+    let reader = Reader::new("model".into()).unwrap();
+    reader.open("multi-match".into(), String::new());
+    assert_eq!(settled(&reader).page, 1);
+
+    reader.find_matching("alpha".into(), false, false);
+    let h1 = settled(&reader);
+    assert_eq!(h1.page, 1);
+    assert_eq!(h1.search_rects.len(), 1);
+    let x1 = h1.search_rects[0].x;
+
+    reader.find_matching("alpha".into(), false, false);
+    let h2 = settled(&reader);
+    assert_eq!(h2.page, 1);
+    assert_eq!(h2.search_rects.len(), 1);
+    assert!(h2.search_rects[0].x > x1);
+
+    reader.find_matching("alpha".into(), false, false);
+    let h3 = settled(&reader);
+    assert_eq!(h3.page, 2);
+    assert_eq!(h3.search_rects.len(), 1);
+}
+
+#[test]
+fn reading_position_restores_page_and_scroll_in_memory() {
+    let reader = Reader::new("model".into()).unwrap();
+    reader.open("multi-match".into(), String::new());
+    assert_eq!(settled(&reader).page, 1);
+    reader.page(2);
+    assert_eq!(settled(&reader).page, 2);
+    let pos = PagePosition {
+        pdf_x: 120.0,
+        pdf_y: 340.0,
+        has_pdf_anchor: true,
+        text_offset: 88.5,
+        has_text_anchor: true,
+    };
+    reader.save_position(2, pos);
+    reader.close();
+    reader.open("multi-match".into(), String::new());
+    let reopened = settled(&reader);
+    assert_eq!(reopened.page, 2);
+    assert_eq!(reader.get_position(2), Some(pos));
+}
+
+#[test]
+fn diagnostics_records_timings_and_bounded_events() {
+    let reader = Reader::new("model".into()).unwrap();
+    reader.open("search".into(), String::new());
+    assert_eq!(settled(&reader).phase, Phase::Ready);
+    let diag = reader.diagnostics("TestOS");
+    assert!(diag.contains("Platform: TestOS"));
+    assert!(diag.contains("Backend: CPU"));
+    assert!(diag.contains("session-started"));
+    assert!(diag.contains("pdf-opened"));
+    assert!(diag.contains("model-ready"));
+    assert!(diag.contains("page-translated"));
+    assert!(!diag.contains("PDF page 0"));
+}
+
+#[test]
 fn ocr_failure_preserves_readable_extraction() {
     let reader = Reader::new("model".into()).unwrap();
     reader.open("damaged".into(), String::new());
     let v = settled(&reader);
-    assert_eq!(&*v.source, "Readable embedded text �");
+    assert_eq!(&*v.source, "Readable embedded text \u{fffd}");
     assert_eq!(v.phase, Phase::Ready);
-    assert_eq!(&*v.translation, "訳(Readable embedded text �)");
+    assert_eq!(&*v.translation, "訳(Readable embedded text \u{fffd})");
     assert!(
         !v.message.is_empty(),
         "OCR failure should remain distinguishable"
@@ -389,11 +644,19 @@ fn translation_settings_preserve_page_and_reuse_the_matching_style() {
     assert_eq!(&*easy.translation, "やさしい訳(PDF page 0)");
     assert_eq!(easy.image_id, standard.image_id);
 
-    reader.select_model("bad-model".into());
     reader.translation_options(true, false);
     let cached = settled(&reader);
     assert!(std::sync::Arc::ptr_eq(
         &cached.translation,
+        &standard.translation
+    ));
+
+    reader.select_model("bad-model".into());
+    assert_eq!(settled(&reader).phase, Phase::Error);
+    reader.select_model("model".into());
+    let recovered = settled(&reader);
+    assert!(std::sync::Arc::ptr_eq(
+        &recovered.translation,
         &standard.translation
     ));
 

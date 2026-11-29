@@ -61,19 +61,23 @@ def build(output=OUTPUT):
         for name in ["MacOS", "Frameworks", "Resources"]:
             (contents / name).mkdir(parents=True, exist_ok=True)
         library = contents / "Frameworks/libpdf_reader.dylib"
+        ocr_library = contents / "Frameworks/libpdf_ocr.dylib"
         shutil.copy2(ROOT / "target/release/libpdf_reader.dylib", library)
+        shutil.copy2(ROOT / "build/native/reader-ocr/bin/libpdf_ocr.dylib", ocr_library)
         run(["install_name_tool", "-id", "@rpath/libpdf_reader.dylib", library])
+        run(["install_name_tool", "-id", "@rpath/libpdf_ocr.dylib", ocr_library])
         run(["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-target", "arm64-apple-macosx14.0",
              "-I", "crates/reader/include", "-L", library.parent, "-lpdf_reader", "-Xlinker", "-rpath",
              "-Xlinker", "@executable_path/../Frameworks", "apps/macos/Viewer.swift", "-o", contents / "MacOS" / EXE], env=env)
         props = dict(CFBundleExecutable=EXE, CFBundleIdentifier="io.github.matsuvr.offline-pdf-translator",
                      CFBundleName=PRODUCT, CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
-                     CFBundleShortVersionString="0.4.0", CFBundleVersion="0.4.0", CFBundleIconFile="app-icon",
+                     CFBundleShortVersionString="0.4.1", CFBundleVersion="0.4.1", CFBundleIconFile="app-icon",
                      LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True, NSPrincipalClass="NSApplication",
                      CFBundleDocumentTypes=[dict(CFBundleTypeName="PDF", CFBundleTypeRole="Viewer",
                                                  LSHandlerRank="Alternate", LSItemContentTypes=["com.adobe.pdf"])])
         (contents / "Info.plist").write_bytes(plistlib.dumps(props))
         shutil.copy2(ROOT / "resources/app-icon.icns", contents / "Resources")
+        run(["codesign", "--force", "--sign", "-", ocr_library])
         run(["codesign", "--force", "--sign", "-", library])
         run(["codesign", "--force", "--sign", "-", contents.parent])
         run(["codesign", "--verify", "--deep", "--strict", contents.parent])

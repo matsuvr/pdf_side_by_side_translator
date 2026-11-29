@@ -89,8 +89,8 @@ fn protected_pdf_and_rendering() {
 #[ignore = "requires the native offline text recognizer"]
 fn native_image_reading() {
     let page = open("P01-simple.pdf").image(0).unwrap();
-    let (text, _) = crate::ocr::recognize(&page, "").unwrap();
-    assert!(text.contains("3 sensors"), "{text}");
+    let outcome = crate::ocr::recognize(&page, "", 0, false, || false).unwrap();
+    assert!(outcome.text.contains("3 sensors"), "{}", outcome.text);
 }
 
 #[cfg(windows)]
@@ -100,10 +100,11 @@ fn native_ocr_identifies_english_from_scanned_text() {
     for index in 0..doc.count() {
         assert!(doc.text(index).unwrap().is_empty());
         let page = doc.image(index).unwrap();
-        let (text, language) = crate::ocr::recognize(&page, "").unwrap();
-        assert_eq!(language, "en", "{text}");
+        let outcome = crate::ocr::recognize(&page, "", 0, false, || false).unwrap();
+        assert_eq!(outcome.language, "en", "{}", outcome.text);
+        assert!(!outcome.candidates.is_empty(), "missing OCR candidates");
         let marker = ["3 sensors", "12 samples"][index];
-        assert!(text.contains(marker), "{text}");
+        assert!(outcome.text.contains(marker), "{}", outcome.text);
     }
 }
 
@@ -191,4 +192,47 @@ fn real_translation_and_navigation() {
     let closed = reader.view(u64::MAX).unwrap();
     assert_eq!(closed.phase, Phase::Idle);
     assert!(closed.page == 0 && closed.translation.is_empty());
+}
+
+#[test]
+fn layout_selection_search_and_high_res_tile_rendering() {
+    let doc = open("P01-simple.pdf");
+    let layout = doc.layout(0).unwrap();
+    assert!(!layout.pieces.is_empty(), "expected glyph bounding boxes");
+    let first = &layout.pieces[0];
+    let hit = layout.hit_test(
+        first.rect.x + first.rect.width * 0.1,
+        first.rect.y + first.rect.height * 0.5,
+        true,
+    );
+    assert!(hit.is_some(), "hit_test near glyph should succeed");
+    assert!(
+        layout.hit_test(-100.0, -100.0, true).is_none(),
+        "hit_test far from text should return None when require_near=true"
+    );
+
+    let (m_start, m_end) = layout.find_in_page("sensors", 0, false, false).unwrap();
+    assert_eq!(layout.selection_text(m_start, m_end), "sensors");
+    let rects = layout.selection_rects(m_start, m_end);
+    assert!(!rects.is_empty(), "expected highlight rects for search match");
+    assert!(layout.find_in_page("SENSORS", 0, false, true).is_none());
+    assert!(layout.find_in_page("SENSORS", 0, false, false).is_some());
+
+    let tile = doc.render_tile(0, 12.0, 40.0, 40.0, 180.0, 120.0).unwrap();
+    assert!(tile.png.starts_with(b"\x89PNG"));
+    assert!(tile.width > 0.0 && tile.height > 0.0);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn ocr_catalog_has_53_languages_and_respects_cancellation() {
+    let tsv = crate::ocr::languages_tsv();
+    let lines: Vec<_> = tsv.lines().collect();
+    assert_eq!(lines.len(), 53, "expected 53 OCR languages");
+    assert!(lines.iter().any(|l| l.starts_with("ja\t")));
+    assert!(lines.iter().any(|l| l.starts_with("en\t")));
+
+    let page = open("P15-scanned-text.pdf").image(0).unwrap();
+    let res = crate::ocr::recognize(&page, "", 0, false, || true);
+    assert!(matches!(res, Err(crate::ocr::OcrError::Cancelled)));
 }

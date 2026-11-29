@@ -34,7 +34,7 @@ def package(args):
             "cargo_lock_sha256": sha256(ROOT / "Cargo.lock")}, indent=2) + "\n")
         bundle = stage / (PRODUCT + ".app")
         if MAC and args.mac_identity:
-            for item in [bundle / "Contents/Frameworks/libpdf_reader.dylib", bundle]:
+            for item in [bundle / "Contents/Frameworks/libpdf_ocr.dylib", bundle / "Contents/Frameworks/libpdf_reader.dylib", bundle]:
                 run(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", args.mac_identity, item])
             if args.notary_profile:
                 submission = Path(temp) / "notary.zip"

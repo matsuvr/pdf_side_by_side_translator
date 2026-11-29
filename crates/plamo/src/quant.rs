@@ -22,6 +22,10 @@ pub fn f16(x: u16) -> f32 {
     }
 }
 
+pub fn bf16(x: u16) -> f32 {
+    f32::from_bits((x as u32) << 16)
+}
+
 fn h(b: &[u8], i: usize) -> f32 {
     f16(u16::from_le_bytes([b[i], b[i + 1]]))
 }
@@ -44,6 +48,7 @@ pub(crate) struct Q8 {
     pub(crate) d: f32,
     pub(crate) q: [i8; 256],
     pub(crate) sums: [i32; 16],
+    pub(crate) sums16_pair: [i32; 8],
     pub(crate) sums32: [i32; 8],
     pub(crate) sums32_pair: [i32; 4],
     pub(crate) neg32_sums: [i32; 16],
@@ -56,6 +61,7 @@ impl Default for Q8 {
             d: 0.0,
             q: [0; 256],
             sums: [0; 16],
+            sums16_pair: [0; 8],
             sums32: [0; 8],
             sums32_pair: [0; 4],
             neg32_sums: [0; 16],
@@ -141,6 +147,9 @@ impl Q8 {
         }
         for g in 0..8 {
             out.sums32[g] = out.sums[2 * g] + out.sums[2 * g + 1];
+            let a16 = (out.sums[2 * g] as i16) as u16 as u32;
+            let b16 = (out.sums[2 * g + 1] as i16) as u16 as u32;
+            out.sums16_pair[g] = (a16 | (b16 << 16)) as i32;
         }
         for p in 0..4 {
             let a = (out.sums32[2 * p] as i16) as u16 as u32;
@@ -239,6 +248,9 @@ impl Q8 {
                 let s1 = _mm_cvtsi128_si32(_mm_add_epi32(hi_s, _mm_srli_si128::<4>(hi_s)));
                 out.sums[2 * g] = s0;
                 out.sums[2 * g + 1] = s1;
+                let a16 = (s0 as i16) as u16 as u32;
+                let b16 = (s1 as i16) as u16 as u32;
+                out.sums16_pair[g] = (a16 | (b16 << 16)) as i32;
                 out.sums32[g] = s0 + s1;
                 out.neg32_sums[2 * g] = -32 * s0;
                 out.neg32_sums[2 * g + 1] = -32 * s1;
@@ -552,6 +564,82 @@ fn q6_dot(b: &[u8], x: &Q8, dot: Dot) -> f32 {
     h(b, 208) * x.d * sum as f32
 }
 
+fn q5_dot(b: &[u8], x: &Q8, dot: Dot) -> f32 {
+    let d = h(b, 0);
+    let m = h(b, 2);
+    let s = &b[4..16];
+    let qh = &b[16..48];
+    let qs = &b[48..176];
+    let mut sum = 0;
+    let mut mins = 0;
+    let mut q = [0u8; 32];
+    for j in 0..8 {
+        let (scale, minimum) = sm(s, j);
+        let start = (j / 2) * 32;
+        let bit = 1u8 << j;
+        for i in 0..32 {
+            let lo = if j % 2 == 0 {
+                qs[start + i] & 15
+            } else {
+                qs[start + i] >> 4
+            };
+            let hi = if (qh[i] & bit) != 0 { 16 } else { 0 };
+            q[i] = lo | hi;
+        }
+        sum += scale * dot(&q, &x.q[j * 32..j * 32 + 32]);
+        mins += minimum * x.sums32[j];
+    }
+    x.d * (d * sum as f32 - m * mins as f32)
+}
+
+fn generic_row_dot(ty: u32, row: &[u8], x: &[f32]) -> f32 {
+    match ty {
+        0 => row
+            .chunks_exact(4)
+            .zip(x)
+            .map(|(b, &xv)| f32::from_le_bytes(b.try_into().unwrap()) * xv)
+            .sum(),
+        1 => row
+            .chunks_exact(2)
+            .zip(x)
+            .map(|(b, &xv)| f16(u16::from_le_bytes([b[0], b[1]])) * xv)
+            .sum(),
+        30 => row
+            .chunks_exact(2)
+            .zip(x)
+            .map(|(b, &xv)| bf16(u16::from_le_bytes([b[0], b[1]])) * xv)
+            .sum(),
+        2 => {
+            let mut acc = 0.0f32;
+            for (blk, xv) in row.chunks_exact(18).zip(x.chunks_exact(32)) {
+                let d = h(blk, 0);
+                let qs = &blk[2..18];
+                let mut s = 0.0f32;
+                for i in 0..16 {
+                    s += ((qs[i] & 15) as i32 - 8) as f32 * xv[i];
+                    s += ((qs[i] >> 4) as i32 - 8) as f32 * xv[i + 16];
+                }
+                acc += d * s;
+            }
+            acc
+        }
+        8 => {
+            let mut acc = 0.0f32;
+            for (blk, xv) in row.chunks_exact(34).zip(x.chunks_exact(32)) {
+                let d = h(blk, 0);
+                let qs = &blk[2..34];
+                let mut s = 0.0f32;
+                for i in 0..32 {
+                    s += (qs[i] as i8 as f32) * xv[i];
+                }
+                acc += d * s;
+            }
+            acc
+        }
+        _ => unreachable!(),
+    }
+}
+
 pub fn row_into(g: &Gguf, t: &Tensor, index: usize, out: &mut [f32]) -> Result<()> {
     let n = t.dims[0];
     if out.len() != n {
@@ -560,7 +648,11 @@ pub fn row_into(g: &Gguf, t: &Tensor, index: usize, out: &mut [f32]) -> Result<(
     let data = g.data(t);
     let bs = match t.ty {
         0 => 4 * n,
+        1 | 30 => 2 * n,
+        2 => 18 * n / 32,
+        8 => 34 * n / 32,
         12 => 144 * n / 256,
+        13 => 176 * n / 256,
         14 => 210 * n / 256,
         _ => return Err(err("bad row type")),
     };
@@ -572,6 +664,35 @@ pub fn row_into(g: &Gguf, t: &Tensor, index: usize, out: &mut [f32]) -> Result<(
         0 => {
             for (dst, src) in out.iter_mut().zip(b.chunks_exact(4)) {
                 *dst = f32::from_le_bytes(src.try_into().unwrap());
+            }
+        }
+        1 => {
+            for (dst, src) in out.iter_mut().zip(b.chunks_exact(2)) {
+                *dst = f16(u16::from_le_bytes([src[0], src[1]]));
+            }
+        }
+        30 => {
+            for (dst, src) in out.iter_mut().zip(b.chunks_exact(2)) {
+                *dst = bf16(u16::from_le_bytes([src[0], src[1]]));
+            }
+        }
+        2 => {
+            for (blk_out, blk) in out.chunks_exact_mut(32).zip(b.chunks_exact(18)) {
+                let d = h(blk, 0);
+                let qs = &blk[2..18];
+                for i in 0..16 {
+                    blk_out[i] = d * ((qs[i] & 15) as i32 - 8) as f32;
+                    blk_out[i + 16] = d * ((qs[i] >> 4) as i32 - 8) as f32;
+                }
+            }
+        }
+        8 => {
+            for (blk_out, blk) in out.chunks_exact_mut(32).zip(b.chunks_exact(34)) {
+                let d = h(blk, 0);
+                let qs = &blk[2..34];
+                for i in 0..32 {
+                    blk_out[i] = d * (qs[i] as i8 as f32);
+                }
             }
         }
         12 => {
@@ -596,6 +717,31 @@ pub fn row_into(g: &Gguf, t: &Tensor, index: usize, out: &mut [f32]) -> Result<(
                 }
             }
         }
+        13 => {
+            for (blk_out, blk) in out.chunks_exact_mut(256).zip(b.chunks_exact(176)) {
+                let d = h(blk, 0);
+                let dmin = h(blk, 2);
+                let qh = &blk[16..48];
+                let qs = &blk[48..176];
+                for j in 0..8 {
+                    let (s, m) = sm(&blk[4..16], j);
+                    let ds = d * s as f32;
+                    let dm = dmin * m as f32;
+                    let bit = 1u8 << j;
+                    let start = (j / 2) * 32;
+                    let dst = &mut blk_out[j * 32..j * 32 + 32];
+                    for i in 0..32 {
+                        let lo = if j % 2 == 0 {
+                            qs[start + i] & 15
+                        } else {
+                            qs[start + i] >> 4
+                        };
+                        let hi = if (qh[i] & bit) != 0 { 16 } else { 0 };
+                        dst[i] = ds * (lo | hi) as f32 - dm;
+                    }
+                }
+            }
+        }
         14 => {
             let mut q = [0u8; 256];
             for (blk_out, blk) in out.chunks_exact_mut(256).zip(b.chunks_exact(210)) {
@@ -615,6 +761,45 @@ pub fn row_into(g: &Gguf, t: &Tensor, index: usize, out: &mut [f32]) -> Result<(
     Ok(())
 }
 
+fn q5_scalar(b: &[u8], x: &Q8) -> f32 {
+    q5_dot(b, x, scalar)
+}
+
+fn matmul_generic_pooled(pool: &Pool, g: &Gguf, t: &Tensor, x: &[f32], out: &mut [f32], tokens: usize) {
+    let n = t.dims[0];
+    let m = t.dims[1];
+    let row_bytes = match t.ty {
+        0 => 4 * n,
+        1 | 30 => 2 * n,
+        2 => 18 * n / 32,
+        8 => 34 * n / 32,
+        _ => unreachable!(),
+    };
+    let data = g.data(t);
+    let out_addr = out.as_mut_ptr() as usize;
+    let nth = if tokens == 1 {
+        pool.decode_threads()
+    } else {
+        pool.num_threads()
+    }
+    .min(m)
+    .max(1);
+    pool.dispatch(nth, |ith, nth| {
+        let start = ith * m / nth;
+        let end = (ith + 1) * m / nth;
+        let out_ptr = out_addr as *mut f32;
+        for r in start..end {
+            let row = &data[r * row_bytes..(r + 1) * row_bytes];
+            for tok in 0..tokens {
+                let v = generic_row_dot(t.ty, row, &x[tok * n..(tok + 1) * n]);
+                unsafe {
+                    *out_ptr.add(tok * m + r) = v;
+                }
+            }
+        }
+    });
+}
+
 pub(crate) fn matvec_pooled(
     pool: &Pool,
     g: &Gguf,
@@ -623,6 +808,10 @@ pub(crate) fn matvec_pooled(
     out: &mut [f32],
     q_buf: &mut Vec<Q8>,
 ) {
+    if !matches!(t.ty, 12 | 13 | 14) {
+        matmul_generic_pooled(pool, g, t, x, out, 1);
+        return;
+    }
     let n = t.dims[0];
     let m = t.dims[1];
     assert_eq!(x.len(), n);
@@ -634,8 +823,12 @@ pub(crate) fn matvec_pooled(
     let q = &mut q_buf[..blocks];
     Q8::quantize_slice(pool, x, q);
     let data = g.data(t);
-    let dot = kernel(t.ty);
-    let block = if t.ty == 12 { 144 } else { 210 };
+    let dot: Kernel = if t.ty == 13 { q5_scalar } else { kernel(t.ty) };
+    let block = match t.ty {
+        12 => 144,
+        13 => 176,
+        _ => 210,
+    };
     let row_bytes = blocks * block;
     let out_addr = out.as_mut_ptr() as usize;
     let q_slice: &[Q8] = q;
@@ -666,6 +859,10 @@ pub(crate) fn matmul_batch_pooled(
     tokens: usize,
     q_buf: &mut Vec<Q8>,
 ) {
+    if !matches!(t.ty, 12 | 13 | 14) {
+        matmul_generic_pooled(pool, g, t, x, out, tokens);
+        return;
+    }
     if tokens == 1 {
         matvec_pooled(pool, g, t, x, out, q_buf);
         return;
@@ -682,8 +879,12 @@ pub(crate) fn matmul_batch_pooled(
     let q = &mut q_buf[..total];
     Q8::quantize_slice(pool, x, q);
     let data = g.data(t);
-    let dot = kernel(t.ty);
-    let block = if t.ty == 12 { 144 } else { 210 };
+    let dot: Kernel = if t.ty == 13 { q5_scalar } else { kernel(t.ty) };
+    let block = match t.ty {
+        12 => 144,
+        13 => 176,
+        _ => 210,
+    };
     let row_bytes = blocks * block;
     let out_addr = out.as_mut_ptr() as usize;
     let q_slice: &[Q8] = q;

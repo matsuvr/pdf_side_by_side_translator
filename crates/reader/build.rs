@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn main() {
     use std::{env, path::PathBuf, process::Command};
 
@@ -9,28 +9,45 @@ fn main() {
         let status = command.status().expect("start OCR build command");
         assert!(status.success(), "OCR build failed: {command:?}");
     };
-    run(Command::new("python").arg(root.join("scripts/bootstrap_image_reading.py")));
-    run(Command::new("cmake")
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    run(Command::new(python).arg(root.join("scripts/bootstrap_image_reading.py")));
+    let mut configure = Command::new("cmake");
+    configure
         .arg("-S")
         .arg(reader.join("ocr"))
         .arg("-B")
-        .arg(&build)
-        .args(["-A", "x64"]));
-    run(Command::new("cmake").arg("--build").arg(&build).args([
-        "--config",
-        "Release",
-        "--parallel",
-        "8",
-        "--target",
-        "pdf_ocr",
-    ]));
+        .arg(&build);
+    if cfg!(windows) {
+        configure.args(["-A", "x64"]);
+    } else {
+        configure.args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0",
+        ]);
+    }
+    run(&mut configure);
+    let mut compile = Command::new("cmake");
+    compile.arg("--build").arg(&build).args(["--parallel", "8", "--target", "pdf_ocr"]);
+    if cfg!(windows) {
+        compile.args(["--config", "Release"]);
+    }
+    run(&mut compile);
     let bin = build.join("bin");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    std::fs::copy(bin.join("pdf_ocr.dll"), out.join("pdf_ocr.dll"))
-        .expect("stage OCR DLL for Cargo tests");
+    let lib_name = if cfg!(windows) {
+        "pdf_ocr.dll"
+    } else {
+        "libpdf_ocr.dylib"
+    };
+    std::fs::copy(bin.join(lib_name), out.join(lib_name))
+        .expect("stage OCR library for Cargo tests");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-search=native={}", bin.display());
     println!("cargo:rustc-link-lib=dylib=pdf_ocr");
+    if cfg!(target_os = "macos") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", bin.display());
+    }
     for input in [
         "crates/reader/ocr",
         "scripts/bootstrap_image_reading.py",
@@ -43,5 +60,6 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.join(input).display());
     }
 }
-#[cfg(not(windows))]
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {}

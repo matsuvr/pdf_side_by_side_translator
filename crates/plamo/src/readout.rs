@@ -494,10 +494,11 @@ macro_rules! def_exact_split_vnni {
                             _mm256_and_si256(_mm256_srli_epi16::<2>(h23), mask_hi),
                             _mm256_and_si256(_mm256_srli_epi16::<6>(l), mask_lo),
                         );
-                        let mut dot = $dpbusd(_mm256_set1_epi32(x.neg32_sums[g]), q0, a0);
-                        dot = $dpbusd(dot, q1, a1);
-                        dot = $dpbusd(dot, q2, a2);
-                        dot = $dpbusd(dot, q3, a3);
+                        let mut d_a = $dpbusd(_mm256_set1_epi32(x.neg32_sums[g]), q0, a0);
+                        let mut d_b = $dpbusd(_mm256_setzero_si256(), q1, a1);
+                        d_a = $dpbusd(d_a, q2, a2);
+                        d_b = $dpbusd(d_b, q3, a3);
+                        let dot = _mm256_add_epi32(d_a, d_b);
                         let sc = _mm256_cvtepi8_epi32(_mm_loadl_epi64(bh.add(16 + g * 8).cast()));
                         sum = _mm256_add_epi32(sum, _mm256_mullo_epi32(dot, sc));
                     }
@@ -585,6 +586,8 @@ macro_rules! def_exact_split_vnni {
                     }
                     let mut acc0 = _mm256_setzero_ps();
                     let mut acc1 = _mm256_setzero_ps();
+                    let v61 = _mm256_set1_epi32(61);
+                    let zero = _mm256_setzero_si256();
                     for b in 0..BLOCKS {
                         let w0 = h0_base.add(b * TB_HI);
                         let w1 = h1_base.add(b * TB_HI);
@@ -593,40 +596,63 @@ macro_rules! def_exact_split_vnni {
                             _mm_prefetch::<_MM_HINT_T0>(w0.add(TB_HI + 512).cast());
                             _mm_prefetch::<_MM_HINT_T0>(w1.add(TB_HI).cast());
                             _mm_prefetch::<_MM_HINT_T0>(w1.add(TB_HI + 512).cast());
+                        } else if t + 3 < t_end {
+                            let n0 = hi.as_ptr().add((t + 2) * TILE_HI_BYTES);
+                            let n1 = hi.as_ptr().add((t + 3) * TILE_HI_BYTES);
+                            _mm_prefetch::<_MM_HINT_T0>(n0.cast());
+                            _mm_prefetch::<_MM_HINT_T0>(n0.add(512).cast());
+                            _mm_prefetch::<_MM_HINT_T0>(n1.cast());
+                            _mm_prefetch::<_MM_HINT_T0>(n1.add(512).cast());
                         }
                         let x = &q[b];
-                        let mut sum0 = _mm256_setzero_si256();
-                        let mut sum1 = _mm256_setzero_si256();
+                        let mut sum_d0 = _mm256_setzero_si256();
+                        let mut sum_d1 = _mm256_setzero_si256();
                         for g in 0..16 {
                             let xp = x.q.as_ptr().add(g * 16);
+                            let p0 = w0.add(144 + g * 64);
+                            let p1 = w1.add(144 + g * 64);
+
                             let a0 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.cast::<i32>()));
                             let a1 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(4).cast::<i32>()));
+                            let h01_0 = _mm256_loadu_si256(p0.cast());
+                            let mut d0a = $dpbusd(zero, _mm256_and_si256(h01_0, mask4), a0);
+                            let mut d0b = $dpbusd(zero, _mm256_and_si256(_mm256_srli_epi16::<4>(h01_0), mask4), a1);
+                            let h01_1 = _mm256_loadu_si256(p1.cast());
+                            let mut d1a = $dpbusd(zero, _mm256_and_si256(h01_1, mask4), a0);
+                            let mut d1b = $dpbusd(zero, _mm256_and_si256(_mm256_srli_epi16::<4>(h01_1), mask4), a1);
+
                             let a2 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(8).cast::<i32>()));
                             let a3 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(12).cast::<i32>()));
-                            let n61 = _mm256_set1_epi32(x.neg61_sums[g]);
-
-                            let p0 = w0.add(144 + g * 64);
-                            let h01_0 = _mm256_loadu_si256(p0.cast());
                             let h23_0 = _mm256_loadu_si256(p0.add(32).cast());
-                            let mut d0 = $dpbusd(_mm256_setzero_si256(), _mm256_and_si256(h01_0, mask4), a0);
-                            d0 = $dpbusd(d0, _mm256_and_si256(_mm256_srli_epi16::<4>(h01_0), mask4), a1);
-                            d0 = $dpbusd(d0, _mm256_and_si256(h23_0, mask4), a2);
-                            d0 = $dpbusd(d0, _mm256_and_si256(_mm256_srli_epi16::<4>(h23_0), mask4), a3);
-                            let term0 = _mm256_add_epi32(_mm256_slli_epi32::<3>(d0), n61);
-                            let sc0 = _mm256_cvtepi8_epi32(_mm_loadl_epi64(w0.add(16 + g * 8).cast()));
-                            sum0 = _mm256_add_epi32(sum0, _mm256_mullo_epi32(term0, sc0));
-
-                            let p1 = w1.add(144 + g * 64);
-                            let h01_1 = _mm256_loadu_si256(p1.cast());
+                            d0a = $dpbusd(d0a, _mm256_and_si256(h23_0, mask4), a2);
+                            d0b = $dpbusd(d0b, _mm256_and_si256(_mm256_srli_epi16::<4>(h23_0), mask4), a3);
                             let h23_1 = _mm256_loadu_si256(p1.add(32).cast());
-                            let mut d1 = $dpbusd(_mm256_setzero_si256(), _mm256_and_si256(h01_1, mask4), a0);
-                            d1 = $dpbusd(d1, _mm256_and_si256(_mm256_srli_epi16::<4>(h01_1), mask4), a1);
-                            d1 = $dpbusd(d1, _mm256_and_si256(h23_1, mask4), a2);
-                            d1 = $dpbusd(d1, _mm256_and_si256(_mm256_srli_epi16::<4>(h23_1), mask4), a3);
-                            let term1 = _mm256_add_epi32(_mm256_slli_epi32::<3>(d1), n61);
+                            d1a = $dpbusd(d1a, _mm256_and_si256(h23_1, mask4), a2);
+                            d1b = $dpbusd(d1b, _mm256_and_si256(_mm256_srli_epi16::<4>(h23_1), mask4), a3);
+
+                            let sc0 = _mm256_cvtepi8_epi32(_mm_loadl_epi64(w0.add(16 + g * 8).cast()));
                             let sc1 = _mm256_cvtepi8_epi32(_mm_loadl_epi64(w1.add(16 + g * 8).cast()));
-                            sum1 = _mm256_add_epi32(sum1, _mm256_mullo_epi32(term1, sc1));
+                            sum_d0 = _mm256_add_epi32(sum_d0, _mm256_mullo_epi32(_mm256_add_epi32(d0a, d0b), sc0));
+                            sum_d1 = _mm256_add_epi32(sum_d1, _mm256_mullo_epi32(_mm256_add_epi32(d1a, d1b), sc1));
                         }
+                        // Compute sum_g(sc[g] * x.sums[g]) over L1-hot scale table via 8 vpmaddwd
+                        // using vpmovsxbw on interleaved i8 scale pairs (3x fewer instructions).
+                        let mut sum_s0 = _mm256_setzero_si256();
+                        let mut sum_s1 = _mm256_setzero_si256();
+                        for p in 0..8 {
+                            let xs_pair = _mm256_set1_epi32(x.sums16_pair[p]);
+                            let b0_0 = _mm_loadl_epi64(w0.add(16 + p * 16).cast());
+                            let b0_1 = _mm_loadl_epi64(w0.add(16 + p * 16 + 8).cast());
+                            let s0_pair = _mm256_cvtepi8_epi16(_mm_unpacklo_epi8(b0_0, b0_1));
+                            sum_s0 = _mm256_add_epi32(sum_s0, _mm256_madd_epi16(s0_pair, xs_pair));
+
+                            let b1_0 = _mm_loadl_epi64(w1.add(16 + p * 16).cast());
+                            let b1_1 = _mm_loadl_epi64(w1.add(16 + p * 16 + 8).cast());
+                            let s1_pair = _mm256_cvtepi8_epi16(_mm_unpacklo_epi8(b1_0, b1_1));
+                            sum_s1 = _mm256_add_epi32(sum_s1, _mm256_madd_epi16(s1_pair, xs_pair));
+                        }
+                        let sum0 = _mm256_sub_epi32(_mm256_slli_epi32::<3>(sum_d0), _mm256_mullo_epi32(sum_s0, v61));
+                        let sum1 = _mm256_sub_epi32(_mm256_slli_epi32::<3>(sum_d1), _mm256_mullo_epi32(sum_s1, v61));
                         let half_xd = _mm256_set1_ps(0.5 * x.d);
                         let d0 = _mm256_cvtph_ps(_mm_loadu_si128(w0.cast()));
                         let d1 = _mm256_cvtph_ps(_mm_loadu_si128(w1.cast()));

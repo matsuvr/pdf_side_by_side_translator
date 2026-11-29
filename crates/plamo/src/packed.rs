@@ -601,40 +601,60 @@ macro_rules! def_q4_vnni_kernels {
                             _mm_prefetch::<_MM_HINT_T0>(w0.add(TB4 + 512).cast());
                             _mm_prefetch::<_MM_HINT_T0>(w1.add(TB4).cast());
                             _mm_prefetch::<_MM_HINT_T0>(w1.add(TB4 + 512).cast());
+                        } else if t + 3 < t_end {
+                            let n0 = data.as_ptr().add((t + 2) * tile_bytes);
+                            let n1 = data.as_ptr().add((t + 3) * tile_bytes);
+                            _mm_prefetch::<_MM_HINT_T0>(n0.cast());
+                            _mm_prefetch::<_MM_HINT_T0>(n0.add(512).cast());
+                            _mm_prefetch::<_MM_HINT_T0>(n1.cast());
+                            _mm_prefetch::<_MM_HINT_T0>(n1.add(512).cast());
                         }
                         let x = &q[b];
                         let mut sum0 = _mm256_setzero_si256();
                         let mut sum1 = _mm256_setzero_si256();
                         for pair in 0..4 {
-                            let mut lo0 = _mm256_setzero_si256();
-                            let mut hi0 = _mm256_setzero_si256();
-                            let mut lo1 = _mm256_setzero_si256();
-                            let mut hi1 = _mm256_setzero_si256();
+                            let mut lo0a = _mm256_setzero_si256();
+                            let mut hi0a = _mm256_setzero_si256();
+                            let mut lo1a = _mm256_setzero_si256();
+                            let mut hi1a = _mm256_setzero_si256();
+                            let mut lo0b = _mm256_setzero_si256();
+                            let mut hi0b = _mm256_setzero_si256();
+                            let mut lo1b = _mm256_setzero_si256();
+                            let mut hi1b = _mm256_setzero_si256();
                             let q0_p = w0.add(128 + pair * 256);
                             let q1_p = w1.add(128 + pair * 256);
                             let xp = x.q.as_ptr().add(pair * 64);
-                            for k in 0..8 {
-                                let al = _mm256_set1_epi32(std::ptr::read_unaligned(
+                            for k in (0..8).step_by(2) {
+                                let al0 = _mm256_set1_epi32(std::ptr::read_unaligned(
                                     xp.add(k * 4).cast::<i32>(),
                                 ));
-                                let ah = _mm256_set1_epi32(std::ptr::read_unaligned(
+                                let ah0 = _mm256_set1_epi32(std::ptr::read_unaligned(
                                     xp.add(32 + k * 4).cast::<i32>(),
                                 ));
-                                let p0 = _mm256_loadu_si256(q0_p.add(k * 32).cast());
-                                lo0 = $dpbusd(lo0, _mm256_and_si256(p0, mask), al);
-                                hi0 = $dpbusd(
-                                    hi0,
-                                    _mm256_and_si256(_mm256_srli_epi16::<4>(p0), mask),
-                                    ah,
-                                );
-                                let p1 = _mm256_loadu_si256(q1_p.add(k * 32).cast());
-                                lo1 = $dpbusd(lo1, _mm256_and_si256(p1, mask), al);
-                                hi1 = $dpbusd(
-                                    hi1,
-                                    _mm256_and_si256(_mm256_srli_epi16::<4>(p1), mask),
-                                    ah,
-                                );
+                                let p0_0 = _mm256_loadu_si256(q0_p.add(k * 32).cast());
+                                lo0a = $dpbusd(lo0a, _mm256_and_si256(p0_0, mask), al0);
+                                hi0a = $dpbusd(hi0a, _mm256_and_si256(_mm256_srli_epi16::<4>(p0_0), mask), ah0);
+                                let p1_0 = _mm256_loadu_si256(q1_p.add(k * 32).cast());
+                                lo1a = $dpbusd(lo1a, _mm256_and_si256(p1_0, mask), al0);
+                                hi1a = $dpbusd(hi1a, _mm256_and_si256(_mm256_srli_epi16::<4>(p1_0), mask), ah0);
+
+                                let al1 = _mm256_set1_epi32(std::ptr::read_unaligned(
+                                    xp.add((k + 1) * 4).cast::<i32>(),
+                                ));
+                                let ah1 = _mm256_set1_epi32(std::ptr::read_unaligned(
+                                    xp.add(32 + (k + 1) * 4).cast::<i32>(),
+                                ));
+                                let p0_1 = _mm256_loadu_si256(q0_p.add((k + 1) * 32).cast());
+                                lo0b = $dpbusd(lo0b, _mm256_and_si256(p0_1, mask), al1);
+                                hi0b = $dpbusd(hi0b, _mm256_and_si256(_mm256_srli_epi16::<4>(p0_1), mask), ah1);
+                                let p1_1 = _mm256_loadu_si256(q1_p.add((k + 1) * 32).cast());
+                                lo1b = $dpbusd(lo1b, _mm256_and_si256(p1_1, mask), al1);
+                                hi1b = $dpbusd(hi1b, _mm256_and_si256(_mm256_srli_epi16::<4>(p1_1), mask), ah1);
                             }
+                            let lo0 = _mm256_add_epi32(lo0a, lo0b);
+                            let hi0 = _mm256_add_epi32(hi0a, hi0b);
+                            let lo1 = _mm256_add_epi32(lo1a, lo1b);
+                            let hi1 = _mm256_add_epi32(hi1a, hi1b);
                             let g0 = pair * 2;
                             let g1 = g0 + 1;
                             let sc0_l = load_q4_scale(w0, g0);
@@ -682,24 +702,32 @@ macro_rules! def_q4_vnni_kernels {
                         let x = &q[b];
                         let mut sum0 = _mm256_setzero_si256();
                         for pair in 0..4 {
-                            let mut lo0 = _mm256_setzero_si256();
-                            let mut hi0 = _mm256_setzero_si256();
+                            let mut lo0a = _mm256_setzero_si256();
+                            let mut hi0a = _mm256_setzero_si256();
+                            let mut lo0b = _mm256_setzero_si256();
+                            let mut hi0b = _mm256_setzero_si256();
                             let q0_p = w0.add(128 + pair * 256);
                             let xp = x.q.as_ptr().add(pair * 64);
-                            for k in 0..8 {
-                                let al = _mm256_set1_epi32(std::ptr::read_unaligned(
+                            for k in (0..8).step_by(2) {
+                                let al0 = _mm256_set1_epi32(std::ptr::read_unaligned(
                                     xp.add(k * 4).cast::<i32>(),
                                 ));
-                                let ah = _mm256_set1_epi32(std::ptr::read_unaligned(
+                                let ah0 = _mm256_set1_epi32(std::ptr::read_unaligned(
                                     xp.add(32 + k * 4).cast::<i32>(),
                                 ));
-                                let p0 = _mm256_loadu_si256(q0_p.add(k * 32).cast());
-                                lo0 = $dpbusd(lo0, _mm256_and_si256(p0, mask), al);
-                                hi0 = $dpbusd(
-                                    hi0,
-                                    _mm256_and_si256(_mm256_srli_epi16::<4>(p0), mask),
-                                    ah,
-                                );
+                                let p0_0 = _mm256_loadu_si256(q0_p.add(k * 32).cast());
+                                lo0a = $dpbusd(lo0a, _mm256_and_si256(p0_0, mask), al0);
+                                hi0a = $dpbusd(hi0a, _mm256_and_si256(_mm256_srli_epi16::<4>(p0_0), mask), ah0);
+
+                                let al1 = _mm256_set1_epi32(std::ptr::read_unaligned(
+                                    xp.add((k + 1) * 4).cast::<i32>(),
+                                ));
+                                let ah1 = _mm256_set1_epi32(std::ptr::read_unaligned(
+                                    xp.add(32 + (k + 1) * 4).cast::<i32>(),
+                                ));
+                                let p0_1 = _mm256_loadu_si256(q0_p.add((k + 1) * 32).cast());
+                                lo0b = $dpbusd(lo0b, _mm256_and_si256(p0_1, mask), al1);
+                                hi0b = $dpbusd(hi0b, _mm256_and_si256(_mm256_srli_epi16::<4>(p0_1), mask), ah1);
                             }
                             let g0 = pair * 2;
                             let g1 = g0 + 1;
@@ -707,7 +735,10 @@ macro_rules! def_q4_vnni_kernels {
                             let sc0_h = load_q4_scale(w0, g1);
                             sum0 = _mm256_add_epi32(
                                 sum0,
-                                _mm256_add_epi32(_mm256_mullo_epi32(lo0, sc0_l), _mm256_mullo_epi32(hi0, sc0_h)),
+                                _mm256_add_epi32(
+                                    _mm256_mullo_epi32(_mm256_add_epi32(lo0a, lo0b), sc0_l),
+                                    _mm256_mullo_epi32(_mm256_add_epi32(hi0a, hi0b), sc0_h),
+                                ),
                             );
                         }
                         let min0 = eval_q4_mins(&load_q4_min_pairs(w0), x);
@@ -740,9 +771,6 @@ macro_rules! def_q4_vnni_kernels {
                 let mask = _mm256_set1_epi8(15);
                 let mut base = 0;
 
-                // 8 tokens at once: split lo/hi passes over the 256-byte L1-hot pair so
-                // inner loops keep all 8 accumulators in YMM registers; compute mins via
-                // 4 vpmaddwd instructions after the pair loop with zero register spilling.
                 while base + 8 <= count {
                     let mut acc = [_mm256_setzero_ps(); 8];
                     for (b, w_slice) in tile.chunks_exact(TB4).enumerate() {
@@ -1289,6 +1317,7 @@ macro_rules! def_q6_vnni_kernels {
             unsafe {
                 let mask4 = _mm256_set1_epi8(0x0F);
                 let mask2 = _mm256_set1_epi8(0x30);
+                let zero = _mm256_setzero_si256();
                 let w0_base = t0.as_ptr();
                 let w1_base = t1.as_ptr();
                 let mut acc0 = _mm256_setzero_ps();
@@ -1309,39 +1338,40 @@ macro_rules! def_q6_vnni_kernels {
                     let mut sum1 = _mm256_setzero_si256();
                     for g in 0..16 {
                         let xp = x.q.as_ptr().add(g * 16);
+                        let bias = _mm256_set1_epi32(x.neg32_sums[g]);
                         let a0 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.cast::<i32>()));
                         let a1 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(4).cast::<i32>()));
                         let a2 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(8).cast::<i32>()));
                         let a3 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(12).cast::<i32>()));
-                        let bias = _mm256_set1_epi32(x.neg32_sums[g]);
 
+                        // Tile 0: 2 parallel VNNI chains, peak 14 YMMs (zero register spills)
                         let p0 = w0.add(144 + g * 96);
                         let ql01_0 = _mm256_loadu_si256(p0.cast());
-                        let ql23_0 = _mm256_loadu_si256(p0.add(32).cast());
                         let qh_0 = _mm256_loadu_si256(p0.add(64).cast());
-                        let mut d0 = $dpbusd(
+                        let mut d0a = $dpbusd(
                             bias,
                             _mm256_or_si256(_mm256_and_si256(ql01_0, mask4), _mm256_and_si256(qh_0, mask2)),
                             a0,
                         );
-                        d0 = $dpbusd(
-                            d0,
+                        let mut d0b = $dpbusd(
+                            zero,
                             _mm256_or_si256(
                                 _mm256_and_si256(_mm256_srli_epi16::<4>(ql01_0), mask4),
                                 _mm256_and_si256(_mm256_srli_epi16::<2>(qh_0), mask2),
                             ),
                             a1,
                         );
-                        d0 = $dpbusd(
-                            d0,
+                        let ql23_0 = _mm256_loadu_si256(p0.add(32).cast());
+                        d0a = $dpbusd(
+                            d0a,
                             _mm256_or_si256(
                                 _mm256_and_si256(ql23_0, mask4),
                                 _mm256_and_si256(_mm256_slli_epi16::<2>(qh_0), mask2),
                             ),
                             a2,
                         );
-                        d0 = $dpbusd(
-                            d0,
+                        d0b = $dpbusd(
+                            d0b,
                             _mm256_or_si256(
                                 _mm256_and_si256(_mm256_srli_epi16::<4>(ql23_0), mask4),
                                 _mm256_and_si256(_mm256_slli_epi16::<4>(qh_0), mask2),
@@ -1349,35 +1379,36 @@ macro_rules! def_q6_vnni_kernels {
                             a3,
                         );
                         let sc0 = _mm256_cvtepi8_epi32(_mm_loadl_epi64(w0.add(16 + g * 8).cast()));
-                        sum0 = _mm256_add_epi32(sum0, _mm256_mullo_epi32(d0, sc0));
+                        sum0 = _mm256_add_epi32(sum0, _mm256_mullo_epi32(_mm256_add_epi32(d0a, d0b), sc0));
 
+                        // Tile 1: 2 parallel VNNI chains, reuses a0..a3 + bias
                         let p1 = w1.add(144 + g * 96);
                         let ql01_1 = _mm256_loadu_si256(p1.cast());
-                        let ql23_1 = _mm256_loadu_si256(p1.add(32).cast());
                         let qh_1 = _mm256_loadu_si256(p1.add(64).cast());
-                        let mut d1 = $dpbusd(
+                        let mut d1a = $dpbusd(
                             bias,
                             _mm256_or_si256(_mm256_and_si256(ql01_1, mask4), _mm256_and_si256(qh_1, mask2)),
                             a0,
                         );
-                        d1 = $dpbusd(
-                            d1,
+                        let mut d1b = $dpbusd(
+                            zero,
                             _mm256_or_si256(
                                 _mm256_and_si256(_mm256_srli_epi16::<4>(ql01_1), mask4),
                                 _mm256_and_si256(_mm256_srli_epi16::<2>(qh_1), mask2),
                             ),
                             a1,
                         );
-                        d1 = $dpbusd(
-                            d1,
+                        let ql23_1 = _mm256_loadu_si256(p1.add(32).cast());
+                        d1a = $dpbusd(
+                            d1a,
                             _mm256_or_si256(
                                 _mm256_and_si256(ql23_1, mask4),
                                 _mm256_and_si256(_mm256_slli_epi16::<2>(qh_1), mask2),
                             ),
                             a2,
                         );
-                        d1 = $dpbusd(
-                            d1,
+                        d1b = $dpbusd(
+                            d1b,
                             _mm256_or_si256(
                                 _mm256_and_si256(_mm256_srli_epi16::<4>(ql23_1), mask4),
                                 _mm256_and_si256(_mm256_slli_epi16::<4>(qh_1), mask2),
@@ -1385,7 +1416,7 @@ macro_rules! def_q6_vnni_kernels {
                             a3,
                         );
                         let sc1 = _mm256_cvtepi8_epi32(_mm_loadl_epi64(w1.add(16 + g * 8).cast()));
-                        sum1 = _mm256_add_epi32(sum1, _mm256_mullo_epi32(d1, sc1));
+                        sum1 = _mm256_add_epi32(sum1, _mm256_mullo_epi32(_mm256_add_epi32(d1a, d1b), sc1));
                     }
                     let xd = _mm256_set1_ps(x.d);
                     let d0 = _mm256_cvtph_ps(_mm_loadu_si128(w0.cast()));
@@ -1405,6 +1436,7 @@ macro_rules! def_q6_vnni_kernels {
             unsafe {
                 let mask4 = _mm256_set1_epi8(0x0F);
                 let mask2 = _mm256_set1_epi8(0x30);
+                let zero = _mm256_setzero_si256();
                 let w0_base = t0.as_ptr();
                 let mut acc0 = _mm256_setzero_ps();
                 for b in 0..blocks {
@@ -1421,29 +1453,29 @@ macro_rules! def_q6_vnni_kernels {
                         let ql01 = _mm256_loadu_si256(p0.cast());
                         let ql23 = _mm256_loadu_si256(p0.add(32).cast());
                         let qh = _mm256_loadu_si256(p0.add(64).cast());
-                        let mut d0 = $dpbusd(
+                        let mut d0a = $dpbusd(
                             _mm256_set1_epi32(x.neg32_sums[g]),
                             _mm256_or_si256(_mm256_and_si256(ql01, mask4), _mm256_and_si256(qh, mask2)),
                             a0,
                         );
-                        d0 = $dpbusd(
-                            d0,
+                        let mut d0b = $dpbusd(
+                            zero,
                             _mm256_or_si256(
                                 _mm256_and_si256(_mm256_srli_epi16::<4>(ql01), mask4),
                                 _mm256_and_si256(_mm256_srli_epi16::<2>(qh), mask2),
                             ),
                             a1,
                         );
-                        d0 = $dpbusd(
-                            d0,
+                        d0a = $dpbusd(
+                            d0a,
                             _mm256_or_si256(
                                 _mm256_and_si256(ql23, mask4),
                                 _mm256_and_si256(_mm256_slli_epi16::<2>(qh), mask2),
                             ),
                             a2,
                         );
-                        d0 = $dpbusd(
-                            d0,
+                        d0b = $dpbusd(
+                            d0b,
                             _mm256_or_si256(
                                 _mm256_and_si256(_mm256_srli_epi16::<4>(ql23), mask4),
                                 _mm256_and_si256(_mm256_slli_epi16::<4>(qh), mask2),
@@ -1451,7 +1483,7 @@ macro_rules! def_q6_vnni_kernels {
                             a3,
                         );
                         let sc0 = _mm256_cvtepi8_epi32(_mm_loadl_epi64(w0.add(16 + g * 8).cast()));
-                        sum0 = _mm256_add_epi32(sum0, _mm256_mullo_epi32(d0, sc0));
+                        sum0 = _mm256_add_epi32(sum0, _mm256_mullo_epi32(_mm256_add_epi32(d0a, d0b), sc0));
                     }
                     let d0 = _mm256_cvtph_ps(_mm_loadu_si128(w0.cast()));
                     acc0 = _mm256_fmadd_ps(
@@ -1475,11 +1507,18 @@ macro_rules! def_q6_vnni_kernels {
             t_end: usize,
             out_ptr: *mut f32,
         ) {
+            use std::arch::x86_64::*;
             unsafe {
                 let mut t = t_start;
                 let mut tmp0 = [0.0f32; 8];
                 let mut tmp1 = [0.0f32; 8];
                 while t + 1 < t_end {
+                    if t + 3 < t_end {
+                        let n0 = data.as_ptr().add((t + 2) * tile_bytes);
+                        let n1 = data.as_ptr().add((t + 3) * tile_bytes);
+                        _mm_prefetch::<_MM_HINT_T0>(n0.cast());
+                        _mm_prefetch::<_MM_HINT_T0>(n1.cast());
+                    }
                     let s0 = &data[t * tile_bytes..(t + 1) * tile_bytes];
                     let s1 = &data[(t + 1) * tile_bytes..(t + 2) * tile_bytes];
                     $score2_fn(s0, s1, q, blocks, &mut tmp0, &mut tmp1);

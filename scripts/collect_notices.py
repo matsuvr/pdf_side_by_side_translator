@@ -34,11 +34,11 @@ def collect(build_output=OUTPUT):
         if label not in selected: continue
         inventory.append(label + "  " + str(p["license"]))
         add(label, license_files(Path(p["manifest_path"]).parent))
+    ocr_sources = ROOT / ".work/src"
+    add("Tesseract 5.5.0 / tessdata_fast (OCR recognition models)", [ocr_sources / "Tesseract/LICENSE"])
+    add("Leptonica 1.85.0", [ocr_sources / "Leptonica/leptonica-license.txt"])
+    add("CLD2", [ocr_sources / "CLD2/LICENSE"])
     if not MAC:
-        ocr_sources = ROOT / ".work/src"
-        add("Tesseract 5.5.0 / tessdata_fast (OCR recognition models)", [ocr_sources / "Tesseract/LICENSE"])
-        add("Leptonica 1.85.0", [ocr_sources / "Leptonica/leptonica-license.txt"])
-        add("CLD2", [ocr_sources / "CLD2/LICENSE"])
         assets = json.loads((ROOT / "apps/windows/obj/project.assets.json").read_text(encoding="utf-8-sig"))
         folders = [Path(p) for p in assets["packageFolders"]]
         for label, pkg in sorted(assets["libraries"].items()):
