@@ -1,6 +1,6 @@
 #[cfg(any(windows, target_os = "macos"))]
 fn main() {
-    use std::{env, path::PathBuf, process::Command};
+    use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
     let reader = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = reader.join("../..");
@@ -11,6 +11,29 @@ fn main() {
     };
     let python = if cfg!(windows) { "python" } else { "python3" };
     run(Command::new(python).arg(root.join("scripts/bootstrap_image_reading.py")));
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let catalog = fs::read_to_string(root.join("deps/image_reading_models.tsv"))
+        .expect("read OCR model catalog");
+    let mut models = String::from("match key {\n");
+    for row in catalog
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        // The bootstrap validates all keys, bytes and hashes against the pinned catalog.
+        let key = row.split('\t').next().unwrap();
+        let path = root
+            .join(".work/resources/tessdata")
+            .join(format!("{key}.traineddata"));
+        writeln!(
+            models,
+            "{key:?} => Some(include_bytes!({:?})),",
+            path.to_str().unwrap()
+        )
+        .expect("write embedded OCR model reference");
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    models.push_str("_ => None,\n}\n");
+    fs::write(out.join("ocr_models.rs"), models).expect("write embedded OCR model map");
     let mut configure = Command::new("cmake");
     configure
         .arg("-S")
@@ -27,13 +50,15 @@ fn main() {
     }
     run(&mut configure);
     let mut compile = Command::new("cmake");
-    compile.arg("--build").arg(&build).args(["--parallel", "8", "--target", "pdf_ocr"]);
+    compile
+        .arg("--build")
+        .arg(&build)
+        .args(["--parallel", "8", "--target", "pdf_ocr"]);
     if cfg!(windows) {
         compile.args(["--config", "Release"]);
     }
     run(&mut compile);
     let bin = build.join("bin");
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let lib_name = if cfg!(windows) {
         "pdf_ocr.dll"
     } else {
@@ -55,7 +80,7 @@ fn main() {
         "scripts/image_reading_assets.py",
         "deps/image_reading_languages.tsv",
         "deps/image_reading_models.tsv",
-        "deps/patches/cld2-skip-empty-language-slots.patch",
+        "deps/patches",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(input).display());
     }

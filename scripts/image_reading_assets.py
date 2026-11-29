@@ -1,10 +1,8 @@
-"""Validate the OCR roster and generate the native embedded model data."""
-import argparse
-from pathlib import Path
+"""Validate the OCR roster and prepare the script models."""
 import re
 import struct
 
-from common import ROOT, sha256
+from common import ROOT
 
 AUTO_MODELS = {"osd", "script/Latin", "script/Cyrillic", "script/Arabic", "script/Devanagari"}
 
@@ -49,56 +47,3 @@ def strip_script_dictionary(data):
     end = min((v for v in present if v > begin), default=len(data))
     table = [-1 if i == 19 else v - (end - begin) if v >= end else v for i, v in enumerate(offsets)]
     return struct.pack(f"<I{n}q", n, *table) + data[4 + 8*n:begin] + data[end:]
-
-
-def write_changed(path, text):
-    data = text.encode("utf-8")
-    if not path.is_file() or path.read_bytes() != data:
-        path.write_bytes(data)
-
-
-def generate(out, model_dir, platform):
-    langs, models = catalog()
-    out.mkdir(parents=True, exist_ok=True)
-    lang_data = ",\n".join('    {"%s","%s","%s","%s"}' % tuple(row) for row in langs)
-    model_data, native_data = [], []
-    offset = 0
-    for index, (key, _, size, output_digest) in enumerate(models, 300):
-        path = model_dir / (key + ".traineddata")
-        if not path.is_file() or (not key.startswith("script/") and path.stat().st_size != int(size)) or sha256(path) != output_digest:
-            raise RuntimeError(f"Missing or unverified {path.name}; run scripts/bootstrap_image_reading.py")
-        filename = path.resolve().as_posix()
-        if any(c in filename for c in '"\r\n'):
-            raise ValueError("Invalid embedded model path")
-        if platform == "windows":
-            model_data.append(f'    {{"{key}",{index}}}')
-            native_data.append(f'{index} RCDATA "{filename}"')
-        else:
-            length = path.stat().st_size
-            model_data.append(f'    {{"{key}",{offset},{length}}}')
-            offset += length
-            escaped = filename.replace("\\", "\\\\")
-            native_data.append(f'.incbin "{escaped}"')
-    fields = 'int resource;' if platform == "windows" else 'std::size_t offset,size;'
-    write_changed(out / "image_reading_assets.hpp", (
-        '#pragma once\n#include <cstddef>\n#include <string_view>\nnamespace opt {\n'
-        'struct ImageLanguage {std::string_view tag,model,label,scripts;};\n'
-        'inline constexpr ImageLanguage image_languages[]{\n' + lang_data + '\n};\n'
-        'struct ImageModel {std::string_view key;' + fields + '};\n'
-        'inline constexpr ImageModel image_models[]{\n' + ',\n'.join(model_data) + '\n};\n}\n'
-    ))
-    if platform == "windows":
-        write_changed(out / "windows-image-reading.rc", "#pragma code_page(65001)\n" + "\n".join(native_data) + "\n")
-    else:
-        write_changed(out / "macos-image-reading.s",
-                      ".section __TEXT,__ocr_models,regular\n"
-                      ".private_extern _opt_ocr_models\n_opt_ocr_models:\n" + "\n".join(native_data) + "\n")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--model-dir", type=Path, required=True)
-    parser.add_argument("--platform", choices=("windows", "macos"), required=True)
-    args = parser.parse_args()
-    generate(args.out, args.model_dir, args.platform)

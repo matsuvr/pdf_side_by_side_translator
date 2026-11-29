@@ -1,8 +1,6 @@
 use crate::document::PageImage;
-use std::{
-    ffi::{CString, c_char, c_void},
-    slice,
-};
+#[cfg(any(windows, target_os = "macos"))]
+mod native;
 
 #[derive(Clone, Debug, Default)]
 pub struct OcrOutcome {
@@ -18,6 +16,7 @@ pub enum OcrError {
     Message(String),
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn rotate_grayscale(
     rgba: &[u8],
     width: usize,
@@ -74,153 +73,6 @@ fn rotate_grayscale(
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-mod native {
-    use super::*;
-
-    type ReceiveOcr = unsafe extern "C" fn(
-        *mut c_void,
-        *const u8,
-        usize,
-        *const u8,
-        usize,
-        *const u8,
-        usize,
-        i32,
-    );
-    type CancelCheck = unsafe extern "C" fn(*mut c_void) -> i32;
-    type ReceiveLanguage =
-        unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize);
-
-    unsafe extern "C" {
-        fn pdf_ocr_read(
-            pixels: *const u8,
-            length: usize,
-            width: i32,
-            height: i32,
-            dpi: i32,
-            language: *const u8,
-            language_length: usize,
-            use_worker: i32,
-            cancelled: Option<CancelCheck>,
-            cancel_context: *mut c_void,
-            receive: ReceiveOcr,
-            context: *mut c_void,
-        ) -> i32;
-        fn pdf_ocr_run_worker(argument: *const c_char) -> i32;
-        fn pdf_ocr_languages(receive: ReceiveLanguage, context: *mut c_void);
-    }
-
-    unsafe extern "C" fn receive_ocr(
-        context: *mut c_void,
-        text: *const u8,
-        text_length: usize,
-        tag: *const u8,
-        tag_length: usize,
-        candidates: *const u8,
-        candidates_length: usize,
-        script_detected: i32,
-    ) {
-        let output = unsafe { &mut *context.cast::<OcrOutcome>() };
-        let text = if text.is_null() || text_length == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(text, text_length) }
-        };
-        let tag = if tag.is_null() || tag_length == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(tag, tag_length) }
-        };
-        let candidates = if candidates.is_null() || candidates_length == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(candidates, candidates_length) }
-        };
-        *output = OcrOutcome {
-            text: String::from_utf8_lossy(text).into_owned(),
-            language: String::from_utf8_lossy(tag).into_owned(),
-            candidates: String::from_utf8_lossy(candidates).into_owned(),
-            script_detected: script_detected != 0,
-        };
-    }
-
-    unsafe extern "C" fn check_cancel<F: Fn() -> bool>(context: *mut c_void) -> i32 {
-        let f = unsafe { &*context.cast::<F>() };
-        i32::from(f())
-    }
-
-    pub fn recognize<F: Fn() -> bool>(
-        image: &PageImage,
-        language: &str,
-        rotation: u16,
-        use_worker: bool,
-        cancelled: F,
-    ) -> Result<OcrOutcome, OcrError> {
-        let (grayscale, width, height) =
-            rotate_grayscale(&image.rgba, image.width as usize, image.height as usize, rotation);
-        let page_w = if rotation % 180 != 0 {
-            image.size.1
-        } else {
-            image.size.0
-        };
-        let dpi = (width as f64 * 72.0 / page_w.max(1.0)).round() as i32;
-        let mut output = OcrOutcome::default();
-        let status = unsafe {
-            pdf_ocr_read(
-                grayscale.as_ptr(),
-                grayscale.len(),
-                width as i32,
-                height as i32,
-                dpi.max(1),
-                language.as_ptr(),
-                language.len(),
-                i32::from(use_worker),
-                Some(check_cancel::<F>),
-                (&cancelled as *const F as *mut F).cast(),
-                receive_ocr,
-                (&mut output as *mut OcrOutcome).cast(),
-            )
-        };
-        match status {
-            1 => Ok(output),
-            2 => Err(OcrError::Cancelled),
-            _ if !output.text.is_empty() => Err(OcrError::Message(output.text)),
-            _ => Err(OcrError::Message(
-                "このページの画像から文字を読み取れませんでした。".into(),
-            )),
-        }
-    }
-
-    pub fn run_worker(argument: &str) -> i32 {
-        match CString::new(argument) {
-            Ok(arg) => unsafe { pdf_ocr_run_worker(arg.as_ptr()) },
-            Err(_) => 1,
-        }
-    }
-
-    pub fn languages_tsv() -> String {
-        unsafe extern "C" fn receive_lang(
-            context: *mut c_void,
-            tag: *const u8,
-            tag_len: usize,
-            label: *const u8,
-            label_len: usize,
-        ) {
-            let out = unsafe { &mut *context.cast::<String>() };
-            let tag = unsafe { slice::from_raw_parts(tag, tag_len) };
-            let label = unsafe { slice::from_raw_parts(label, label_len) };
-            out.push_str(&String::from_utf8_lossy(tag));
-            out.push('\t');
-            out.push_str(&String::from_utf8_lossy(label));
-            out.push('\n');
-        }
-        let mut out = String::new();
-        unsafe { pdf_ocr_languages(receive_lang, (&mut out as *mut String).cast()) };
-        out
-    }
-}
-
 pub fn recognize(
     image: &PageImage,
     language: &str,
@@ -235,7 +87,9 @@ pub fn recognize(
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (image, language, rotation, use_worker, cancelled);
-        Err(OcrError::Message("OCRはこの環境では利用できません。".into()))
+        Err(OcrError::Message(
+            "OCRはこの環境では利用できません。".into(),
+        ))
     }
 }
 

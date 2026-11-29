@@ -48,7 +48,7 @@ def stage_reader_files(output):
     for language in ["en", "ja"]:
         shutil.copy2(ROOT / "licenses" / ("PLaMo-Community-" + language + ".txt"), output)
     shutil.copy2(ROOT / "licenses/Rust-1.100.0-COPYRIGHT-library.html", output)
-    (output / "THIRD_PARTY_NOTICES.txt").write_text(collect(output), encoding="utf-8")
+    (output / "THIRD_PARTY_NOTICES.txt").write_text(collect(), encoding="utf-8")
 
 
 def build(output=OUTPUT):
@@ -82,9 +82,13 @@ def build(output=OUTPUT):
         run(["codesign", "--force", "--sign", "-", contents.parent])
         run(["codesign", "--verify", "--deep", "--strict", contents.parent])
     elif sys.platform == "win32":
-        project = "apps/windows/Viewer.csproj"
-        run(["dotnet", "restore", project, "--locked-mode", "-p:Platform=x64"])
-        run(["dotnet", "publish", project, "--no-restore", "-c", "Release", "-p:Platform=x64", "-o", output])
+        target = "x86_64-pc-windows-msvc"
+        run(["cargo", "rustc", "--release", "--locked", "--target", target,
+             "--target-dir", ROOT / "target", "-p", "pdf-windows-viewer", "--bin", EXE,
+             "--", "-C", "target-feature=+crt-static"])
+        output.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "target" / target / "release" / (EXE + ".exe"), output)
+        shutil.copy2(ROOT / "build/native/reader-ocr/bin/pdf_ocr.dll", output)
     else:
         raise RuntimeError("Build on Windows x64 or macOS arm64.")
 

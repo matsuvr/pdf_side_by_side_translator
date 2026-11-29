@@ -17,7 +17,7 @@ Windowsの実モデルで生成上限も照合する場合は、下記の `OPT_G
 
 ## Windows x64
 
-Visual StudioのMSVC x64ビルドツール、Windows SDK、.NET 11 SDK、CMake 3.24以降を使用します。初回ビルドではOCRのソースと認識データを固定リビジョンから取得します。WinUIと.NETランタイムはビルド時に配布フォルダーへ配置します。
+Visual StudioのMSVC x64ビルドツール、Windows SDK、CMake 3.24以降を使用します。Cargoはロックファイルで指定したGPUIを取得し、Windows SDKの `fxc.exe` でシェーダーをビルドします。初回ビルドではOCRのソースと認識データを固定リビジョンから取得します。
 
 ```powershell
 python scripts/build.py --model-file G:\Models\plamo-3-translate-0.8b-Q4_K_M.gguf
@@ -30,8 +30,9 @@ python scripts/build.py --model-file G:\Models\plamo-3-translate-0.8b-Q4_K_M.ggu
 $env:PDF_READER_TEST_MODEL = (Resolve-Path build/native/windows-x64/*.gguf).Path
 $env:OPT_GGUF_TEST_MODEL = $env:PDF_READER_TEST_MODEL
 cargo test --locked --release --workspace -- --include-ignored
-powershell -NoProfile -File tests/native/WindowsViewerTest.ps1 -Exe build/native/windows-x64/offline-pdf-translator.exe
 ```
+
+画面の動作確認には `tests/fixtures/P01-simple.pdf` を使います。第1・第2ページの訳文を表示し、ページ移動、拡大、検索、原文と訳文の選択・コピーを試します。訳文を選んで入力・貼り付け・削除を行い、内容が変わらないことも確認します。`P15-scanned-text.pdf` ではOCRで読み取った本文が翻訳されることを確認します。
 
 ## macOS / Apple Silicon
 

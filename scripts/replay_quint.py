@@ -1,4 +1,4 @@
-"""Replay Quint ITF on the same snapshot ABI used by the two native viewers."""
+"""Replay Quint ITF against the shared reader through its snapshot C ABI."""
 import ctypes as c
 import json
 import os

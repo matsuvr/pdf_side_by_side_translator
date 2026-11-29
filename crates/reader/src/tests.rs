@@ -93,7 +93,7 @@ fn native_image_reading() {
     assert!(outcome.text.contains("3 sensors"), "{}", outcome.text);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn native_ocr_identifies_english_from_scanned_text() {
     let doc = open("P15-scanned-text.pdf");
@@ -106,6 +106,15 @@ fn native_ocr_identifies_english_from_scanned_text() {
         let marker = ["3 sensors", "12 samples"][index];
         assert!(outcome.text.contains(marker), "{}", outcome.text);
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn native_ocr_loads_chinese_and_english_from_bundled_models() {
+    let page = open("P15-scanned-text.pdf").image(0).unwrap();
+    let outcome = crate::ocr::recognize(&page, "zh-hans", 0, false, || false).unwrap();
+    assert_eq!(outcome.language, "zh-hans");
+    assert!(outcome.text.contains("3 sensors"), "{}", outcome.text);
 }
 
 fn wait(reader: &Reader, done: impl Fn(&View) -> bool) -> View {

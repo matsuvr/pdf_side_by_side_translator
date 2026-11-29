@@ -1,10 +1,6 @@
 # No codecs, network client, OpenMP runtime, training tools or GUI server.
 cmake_minimum_required(VERSION 3.24)
-if(WIN32)
-    project(pdf_reader_ocr LANGUAGES C CXX RC)
-else()
-    project(pdf_reader_ocr LANGUAGES C CXX ASM)
-endif()
+project(pdf_reader_ocr LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -15,6 +11,22 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 find_package(Git REQUIRED)
 get_filename_component(READER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 set(OPT_DEPENDENCIES "${READER_ROOT}/.work/src")
+
+# Build patched upstream files from copies, leaving the pinned checkouts intact.
+function(patched_source output upstream patch)
+    get_filename_component(name "${upstream}" NAME)
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/patched")
+    set(source "${dir}/${name}")
+    set(patch "${READER_ROOT}/deps/patches/${patch}")
+    file(MAKE_DIRECTORY "${dir}")
+    add_custom_command(OUTPUT "${source}"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${upstream}" "${source}"
+        COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+            "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change "${patch}"
+        WORKING_DIRECTORY "${dir}"
+        DEPENDS "${upstream}" "${patch}" VERBATIM)
+    set(${output} "${source}" PARENT_SCOPE)
+endfunction()
 foreach(dep Leptonica Tesseract)
     if(NOT EXISTS "${OPT_DEPENDENCIES}/${dep}/CMakeLists.txt")
         message(FATAL_ERROR "Missing ${dep}: run python scripts/bootstrap_image_reading.py")
@@ -50,11 +62,15 @@ foreach(flag DISABLED_LEGACY_ENGINE OPENMP_BUILD BUILD_TRAINING_TOOLS BUILD_TEST
     set(${flag} OFF CACHE BOOL "" FORCE)
 endforeach()
 add_subdirectory("${OPT_DEPENDENCIES}/Tesseract" third_party/image-tess EXCLUDE_FROM_ALL)
-# Keep the upstream full-page segmentation code. Route every caller of its
-# optional disk-based zone reader to the viewer's memory-only implementation.
-set_property(SOURCE "${OPT_DEPENDENCIES}/Tesseract/src/ccstruct/blread.cpp"
-    TARGET_DIRECTORY libtesseract APPEND PROPERTY COMPILE_DEFINITIONS read_unlv_file=unused_disk_zone_reader)
-target_sources(libtesseract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/memory_zones.cpp")
+patched_source(tess_zones "${OPT_DEPENDENCIES}/Tesseract/src/ccstruct/blread.cpp"
+    tesseract-disable-unlv-zones.patch)
+get_target_property(tess_sources libtesseract SOURCES)
+list(REMOVE_ITEM tess_sources src/ccstruct/blread.cpp src/api/capi.cpp)
+set_property(TARGET libtesseract PROPERTY SOURCES "${tess_sources}")
+add_custom_target(tesseract_zone_source DEPENDS "${tess_zones}")
+add_dependencies(libtesseract tesseract_zone_source)
+set_source_files_properties("${tess_zones}" TARGET_DIRECTORY libtesseract PROPERTIES GENERATED ON)
+target_sources(libtesseract PRIVATE "${tess_zones}")
 if(MSVC)
     # Tesseract passes a char buffer to GetModuleFileName in this file.
     set_property(SOURCE "${OPT_DEPENDENCIES}/Tesseract/src/ccutil/ccutil.cpp"
@@ -65,17 +81,25 @@ if(MSVC)
     endif()
 endif()
 
-if(WIN32)
-    set(image_platform windows)
-    set(image_platform_sources image_models.cpp image_worker_windows.cpp)
-else()
-    set(image_platform macos)
-    set(image_platform_sources image_models_macos.cpp image_worker_macos.cpp)
-endif()
-
-add_library(pdf_ocr SHARED bridge.cpp image_reading.cpp ${image_platform_sources})
+patched_source(tess_capi "${OPT_DEPENDENCIES}/Tesseract/src/api/capi.cpp"
+    tesseract-memory-models.patch)
+add_library(pdf_ocr SHARED "${tess_capi}")
 target_link_libraries(pdf_ocr PRIVATE libtesseract)
 target_include_directories(pdf_ocr PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/third_party/image-tess/include")
+if(WIN32)
+    # Expose the C API used by Rust from the bundled static Tesseract library.
+    foreach(symbol TessBaseAPICreate TessBaseAPIDelete TessBaseAPIGetLoadedLanguagesAsVector
+            TessBaseAPISetImage TessBaseAPISetPageSegMode TessBaseAPISetSourceResolution
+            TessBaseAPIDetectOrientationScript TessBaseAPIRecognize TessBaseAPIGetUTF8Text
+            TessDeleteText TessDeleteTextArray TessMonitorCreate TessMonitorDelete
+            TessMonitorSetCancelFunc TessMonitorSetCancelThis TessMonitorSetDeadlineMSecs
+            TessBaseAPIInitWithModelReader CLD2_DetectChecked CLD2_Tag)
+        target_link_options(pdf_ocr PRIVATE "LINKER:/EXPORT:${symbol}")
+    endforeach()
+else()
+    # Pull the C entry points out of the static CLD2 archive.
+    target_link_options(pdf_ocr PRIVATE "LINKER:-u,_CLD2_DetectChecked")
+endif()
 if(MSVC)
     target_compile_options(pdf_ocr PRIVATE /utf-8)
 endif()
@@ -93,19 +117,12 @@ set(cld_sources cldutil cldutil_shared compact_lang_det compact_lang_det_hint_co
     cld2_generated_distinctocta0122 cld_generated_score_quad_octa_0122)
 list(TRANSFORM cld_sources PREPEND "${cld_root}/internal/")
 list(TRANSFORM cld_sources APPEND ".cc")
-# CLD2 uses 0xffff for an empty score slot. Keep it out of the Language enum.
-# Apply the common fix to a build-local copy of the pinned translation unit.
-set(cld_fix_dir "${CMAKE_CURRENT_BINARY_DIR}/cld2")
-set(cld_impl "compact_lang_det_impl.cc")
-set(cld_patch "${READER_ROOT}/deps/patches/cld2-skip-empty-language-slots.patch")
-file(MAKE_DIRECTORY "${cld_fix_dir}")
-add_custom_command(OUTPUT "${cld_fix_dir}/${cld_impl}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "${cld_root}/internal/${cld_impl}" "${cld_fix_dir}/${cld_impl}"
-    COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
-        "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change "${cld_patch}"
-    WORKING_DIRECTORY "${cld_fix_dir}"
-    DEPENDS "${cld_root}/internal/${cld_impl}" "${cld_patch}" VERBATIM)
-add_library(opt_cld2 STATIC ${cld_sources} "${cld_fix_dir}/${cld_impl}")
+# Skip empty score slots before converting their 0xffff sentinel to Language.
+patched_source(cld_impl "${cld_root}/internal/compact_lang_det_impl.cc"
+    cld2-skip-empty-language-slots.patch)
+patched_source(cld_capi "${cld_root}/internal/compact_lang_det.cc" cld2-c-api.patch)
+list(REMOVE_ITEM cld_sources "${cld_root}/internal/compact_lang_det.cc")
+add_library(opt_cld2 STATIC ${cld_sources} "${cld_impl}" "${cld_capi}")
 set_target_properties(opt_cld2 PROPERTIES CXX_STANDARD 14)
 if(MSVC)
     target_compile_options(opt_cld2 PRIVATE /utf-8)
@@ -121,36 +138,11 @@ target_include_directories(opt_cld2 PRIVATE "${cld_root}/internal")
 target_include_directories(opt_cld2 INTERFACE "${cld_root}")
 target_link_libraries(pdf_ocr PRIVATE opt_cld2)
 
-set(OPT_IMAGE_MODEL_DIR "${READER_ROOT}/.work/resources/tessdata" CACHE PATH "Verified OCR data")
-set(image_asset_root "${READER_ROOT}")
-set(image_generated "${CMAKE_CURRENT_BINARY_DIR}/image-reading")
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-file(STRINGS "${image_asset_root}/deps/image_reading_models.tsv" image_model_rows)
-set(image_model_files)
-foreach(row IN LISTS image_model_rows)
-    if(row MATCHES "^([a-zA-Z_/]+)[ 	]+[0-9a-f]+")
-        list(APPEND image_model_files "${OPT_IMAGE_MODEL_DIR}/${CMAKE_MATCH_1}.traineddata")
-    endif()
-endforeach()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${image_asset_root}/scripts/image_reading_assets.py"
-    "${image_asset_root}/deps/image_reading_languages.tsv"
-    "${image_asset_root}/deps/image_reading_models.tsv" ${image_model_files})
-execute_process(COMMAND "${Python3_EXECUTABLE}" "${image_asset_root}/scripts/image_reading_assets.py"
-    --out "${image_generated}" --model-dir "${OPT_IMAGE_MODEL_DIR}" --platform "${image_platform}"
-    COMMAND_ERROR_IS_FATAL ANY)
-target_include_directories(pdf_ocr PRIVATE "${image_generated}")
 if(WIN32)
-    set(image_rc "${image_generated}/windows-image-reading.rc")
-    set_source_files_properties("${image_rc}" PROPERTIES OBJECT_DEPENDS "${image_model_files}")
-    target_sources(pdf_ocr PRIVATE "${image_rc}")
     set_target_properties(pdf_ocr PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin"
         ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin")
 else()
-    set(image_asm "${image_generated}/macos-image-reading.s")
-    set_source_files_properties("${image_asm}" PROPERTIES OBJECT_DEPENDS "${image_model_files}")
-    target_sources(pdf_ocr PRIVATE "${image_asm}")
     set_target_properties(pdf_ocr PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
         INSTALL_NAME_DIR "@rpath"

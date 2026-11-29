@@ -1,4 +1,4 @@
-/* Shared static site styles. Native desktop / wxWidgets practical utility aesthetic. No external fonts, scripts, or tracking. */
+/* Shared static site styles. */
 :root {
   --ink: #1c1e21;
   --text: #24292f;
@@ -35,7 +35,7 @@ p + p { margin-top: 0.9em; }
 .skip-link { position: fixed; top: -100px; left: 16px; background: var(--ink); color: #fff; padding: 6px 16px; z-index: 20; border-radius: var(--radius); }
 .skip-link:focus { top: 8px; }
 
-/* Header: wxMenuBar / wxToolbar style */
+/* Site header */
 .site-header {
   position: sticky;
   top: 0;
@@ -257,7 +257,7 @@ p + p { margin-top: 0.9em; }
 .help-strip h2 { font-size: 20px; margin: 4px 0 6px; }
 .help-strip p:last-child { color: var(--muted); font-size: 13px; }
 
-/* Footer: wxStatusBar style footer */
+/* Site footer */
 .site-footer {
   border-top: 1px solid var(--line);
   background: var(--surface);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the Windows OCR backend and its pinned recognition models at build time."""
+"""Prepare the native OCR backend and its pinned recognition models at build time."""
 from concurrent.futures import ThreadPoolExecutor
 from common import WORK, download, run, sha256
 import subprocess

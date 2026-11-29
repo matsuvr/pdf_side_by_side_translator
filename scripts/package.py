@@ -1,13 +1,97 @@
 """Rebuild and verify the native release archive on the target OS."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+import time
 import zipfile
-from build import MAC, ROOT, TARGET, PRODUCT, EXE, build, copy_model, stage_reader_files, run
+from build import MAC, ROOT, TARGET, PRODUCT, EXE, build, copy_model, model_spec, stage_reader_files, run
 from common import sha256
+
+
+def verify_windows_startup(restored):
+    import ctypes
+    from ctypes import wintypes
+
+    exe = restored / (EXE + ".exe")
+    for name in (exe.name, "pdf_ocr.dll", model_spec()["filename"]):
+        if not (restored / name).is_file():
+            raise RuntimeError(f"Windows archive is missing {name}")
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    system = Path(os.environ["SystemRoot"])
+    env = dict(os.environ, PATH=os.pathsep.join((str(system / "System32"), str(system))))
+    started = time.monotonic()
+    process = subprocess.Popen([exe], cwd=restored.parent, env=env)
+    hwnd = None
+
+    @callback
+    def find_main_window(window, _):
+        nonlocal hwnd
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        if pid.value == process.pid and user32.IsWindowVisible(window):
+            title = ctypes.create_unicode_buffer(128)
+            user32.GetWindowTextW(window, title, len(title))
+            if title.value == PRODUCT:
+                hwnd = window
+                return False
+        return True
+
+    try:
+        while time.monotonic() - started < 45:
+            code = process.poll()
+            if code is not None:
+                raise RuntimeError(f"Extracted Windows viewer exited before opening (0x{code & 0xffffffff:08X})")
+            user32.EnumWindows(find_main_window, 0)
+            if hwnd is not None:
+                elapsed = time.monotonic() - started
+                if not user32.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if process.wait(timeout=10) != 0:
+                    raise RuntimeError("Extracted Windows viewer failed during shutdown")
+                print(f"Verified Windows startup from the extracted ZIP in {elapsed:.2f}s", file=sys.stderr)
+                return
+            time.sleep(0.1)
+        raise RuntimeError("Extracted Windows viewer did not open its main window on the packaging desktop")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+def write_verified_archive(stage, destination):
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+        archive = Path(temp) / "release.zip"
+        restored = Path(temp) / "展開 テスト"
+        if MAC:
+            run(["ditto", "-c", "-k", stage, archive])
+            run(["ditto", "-x", "-k", archive, restored])
+            run(["codesign", "--verify", "--deep", "--strict", restored / (PRODUCT + ".app")])
+        else:
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+                for file in stage.rglob("*"):
+                    if file.is_file():
+                        z.write(file, file.relative_to(stage))
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(restored)
+        for file in stage.rglob("*"):
+            if file.is_file() and sha256(file) != sha256(restored / file.relative_to(stage)):
+                raise RuntimeError("Archive verification failed: " + file.name)
+        if not MAC:
+            verify_windows_startup(restored)
+        archive.rename(destination)
+
 
 def package(args):
     if args.target != TARGET + "-release":
@@ -42,24 +126,10 @@ def package(args):
                 run(["xcrun", "notarytool", "submit", submission, "--keychain-profile", args.notary_profile, "--wait"])
                 run(["xcrun", "stapler", "staple", bundle])
         if args.windows_cert:
-            for binary in [stage / (EXE + ".exe"), stage / "pdf_reader.dll", stage / "pdf_ocr.dll"]:
+            for binary in [stage / (EXE + ".exe"), stage / "pdf_ocr.dll"]:
                 run(["signtool", "sign", "/sha1", args.windows_cert, "/fd", "SHA256", binary])
                 run(["signtool", "verify", "/pa", binary])
-        archive = Path(temp) / "release.zip"
-        restored = Path(temp) / "restored"
-        if MAC:
-            run(["ditto", "-c", "-k", stage, archive])
-            run(["ditto", "-x", "-k", archive, restored])
-            run(["codesign", "--verify", "--deep", "--strict", restored / bundle.name])
-        else:
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-                for file in stage.rglob("*"):
-                    if file.is_file(): z.write(file, file.relative_to(stage))
-            with zipfile.ZipFile(archive) as z: z.extractall(restored)
-        for file in stage.rglob("*"):
-            if file.is_file() and sha256(file) != sha256(restored / file.relative_to(stage)):
-                raise RuntimeError("Archive verification failed: " + file.name)
-        archive.rename(destination)
+        write_verified_archive(stage, destination)
     print(destination)
 
 if __name__ == "__main__":

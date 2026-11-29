@@ -1,17 +1,6 @@
-> 旧版の実装・検証記録です。現行版の構成は[設計](../DESIGN.md)、ビルド方法は[開発手順](development.md)を参照してください。
-
 # ページを画像から読み取る
 
-WindowsとMacの通常ビルドでOCRを利用できます。リポジトリの[ビルド手順](development.md)に従ってください。既存の環境でOCR用の依存を追加して試す場合は、該当するOSのpresetを使います。
-
-```sh
-python scripts/bootstrap_image_reading.py
-cmake --preset macos-arm64-release
-cmake --build --preset macos-arm64-release
-ctest --preset macos-arm64-release -R page_image_reading
-```
-
-Windowsで実行する場合は `macos-arm64-release` を `windows-x64-release` に置き換えます。Tesseract、Leptonica、CLD2と53言語のデータは実行ファイルに組み込まれ、ネット接続なしで読み取れます。日本語への翻訳には同梱のGGUFを使います。
+WindowsとMacの通常ビルドでOCRを利用できます。認識データを実行ファイルに組み込み、TesseractとCLD2を同梱のOCRライブラリ経由で呼び出します。日本語への翻訳にはOSごとの同梱モデルを使います。[ビルド手順](development.md)
 
 ## 試し方
 
@@ -30,12 +19,8 @@ OCRは同じ実行ファイルの子プロセスで動きます。ページ画�
 
 固定した上流ソースは[取得スクリプト](../scripts/bootstrap_image_reading.py)、言語対応表は[一覧](../deps/image_reading_languages.tsv)、モデルのSHA-256は[ロック](../deps/image_reading_models.tsv)に記載しています。自動判別に使う共通文字体系モデルのみ、サイズ削減のため上流の単語辞書を除去しました。手動選択用モデルは無加工です。ライセンスはアプリ内の第三者通知と `licenses/` を参照してください。
 
-## WindowsでのASan検証
+## 回帰テスト
 
-```powershell
-cmake --preset windows-x64-release -B build/windows-x64-ocr-asan -DOPT_PAGE_IMAGE_READING=ON -DOPT_OCR_ASAN=ON
-cmake --build build/windows-x64-ocr-asan --target image_reading_test
-ctest --test-dir build/windows-x64-ocr-asan -R '^page_image_reading$' --output-on-failure
+```sh
+cargo test --locked --release -p pdf-reader native_ocr
 ```
-
-この構成はOCR本体、Tesseract、Leptonica、CLD2、PDFから画像を受け渡すコードをASanで計測します。リンク時には `/OPT:REF,NOICF` を使います。ICFを有効にすると、異なるサイズの文字列定数が同じアドレスに統合され、ASanのグローバル変数登録と境界情報が衝突することを、PDFを開く前の起動試験で確認しています。

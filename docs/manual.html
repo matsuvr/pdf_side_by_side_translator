@@ -23,11 +23,12 @@
 <p><a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">最新のリリースページ</a>を開き、「Assets」欄からご利用のOSに合ったZIPファイルを保存したうえで、フォルダーごと展開してください。</p>
 <div class="table-wrap"><table><caption>OS別の対応ファイル</caption><thead><tr><th scope="col">環境</th><th scope="col">ZIPファイル名の末尾</th><th scope="col">起動するファイル</th></tr></thead><tbody><tr><th scope="row">Windows x64</th><td><code>windows-x64-release.zip</code></td><td><code>offline-pdf-translator.exe</code></td></tr><tr><th scope="row">macOS 14以降 / Apple Silicon</th><td><code>macos-arm64-release.zip</code></td><td><code>Offline PDF Translator.app</code></td></tr></tbody></table></div>
 <h3>フォルダー構成と配置条件</h3>
-<p>書庫の中にはプログラム本体や翻訳モデル、ライセンス文書が同梱されています。展開し終えた後も、実行ファイルとモデルファイルは同じフォルダーへ収めた状態を保ってください。</p>
+<p>ZIPにはプログラム本体、翻訳モデル、ライセンス文書が入っています。Windows版ではOCRライブラリも同梱しています。展開後はこれらを同じフォルダーに置いたまま、実行ファイルを開いてください。</p>
 <pre class="file-tree" aria-label="展開したフォルダーの構成">展開したフォルダー/
 ├─ offline-pdf-translator.exe（Windows）
 │  または Offline PDF Translator.app（Mac）
-├─ plamo3-translate-0.8b-x86-s4tile-v7.p4x86（Windows版）
+├─ pdf_ocr.dll（Windows版）
+├─ plamo-3-translate-0.8b-Q4_K_M.gguf（Windows版）
 │  または plamo3-translate-0.8b-metal-q4.safetensors（Mac）
 ├─ PLaMo-Community-ja.txt
 ├─ LICENSE

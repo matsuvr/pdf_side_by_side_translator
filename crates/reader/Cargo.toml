@@ -19,8 +19,16 @@ plamo3-translate-rs = { path = "../plamo" }
 
 [target.'cfg(windows)'.dependencies]
 memmap2 = "0.9"
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 plamo-metal-q4 = { path = "../../experiments/metal-q4" }
 
 [dev-dependencies]

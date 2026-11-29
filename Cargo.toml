@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/reader", "crates/plamo"]
+members = ["crates/reader", "crates/plamo", "apps/windows"]
 exclude = ["experiments/metal-q4"]
 default-members = ["crates/reader"]
 resolver = "3"

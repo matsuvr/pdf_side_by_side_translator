@@ -13,18 +13,33 @@ Built with PLaMo
 
 同じ語句を何度も繰り返すときは、その原文を短く区切って翻訳します。それでも反復する箇所には「〔反復のため、この箇所の訳を省略〕」と表示し、続きを翻訳します。
 
-訳文の書体と日本語のフォント補完はOSの標準に従います。本文を抽出できないページや、抽出時に文字が欠けたページでは、端末の文字認識を自動で試みます。画像から読み取れる言語はOSの対応状況に依存します。翻訳や文字認識ができないときも、元のページを表示します。
+訳文の書体と日本語のフォント補完はOSの標準に従います。本文を抽出できないページや、抽出時に文字が欠けたページでは、同梱のTesseract OCRで読み取りを試みます。OCRはオフラインで53言語に対応します。翻訳や文字認識ができないときも、元のページを表示します。
 
 ## 実行環境とモデル
 
 | | Windows x64 | macOS 14以降・Apple Silicon |
 | --- | --- | --- |
-| UI | WinUI 3 / C# | SwiftUI / AppKit |
+| UI | GPUI / Rust | SwiftUI / AppKit |
 | 翻訳 | Rust製CPU推論 | Apple Silicon向けのRust製Metal推論 |
 | 同梱モデル | `plamo-3-translate-0.8b-Q4_K_M.gguf` | `plamo3-translate-0.8b-metal-q4.safetensors` |
 
 モデルはWindowsでは実行ファイル、Macではアプリバンドルの隣に置きます。アプリはモデルを読み取り専用で開きます。PDF・原文・訳文・閲覧位置・キャッシュはセッション中だけ使用します。
 
-このREADMEはリポジトリのネイティブUI版を対象としています。公開済みの旧版の操作は、対応するリリースとマニュアルに記載しています。[リリース](https://github.com/matsuvr/pdf_side_by_side_translator/releases) · [公開版のマニュアル](https://matsuvr.github.io/pdf_side_by_side_translator/manual.html)
+公開済みの旧版の操作は、対応するリリースとマニュアルに記載しています。[リリース](https://github.com/matsuvr/pdf_side_by_side_translator/releases) · [公開版のマニュアル](https://matsuvr.github.io/pdf_side_by_side_translator/manual.html)
+
+## おまけの翻訳CLI（Windows x64）
+
+`plamo-translate.exe` は、引数またはUTF-8の標準入力で受け取った原文の言語を自動判定し、日本語訳を標準出力に返します。`plamo-3-translate-0.8b-Q4_K_M.gguf` をexeの隣に置くか、`--model` で既存のGGUFファイルを指定します。オフラインで動作し、設定、履歴、キャッシュのファイルは作りません。
+
+```powershell
+.\plamo-translate.exe 'The device has three sensors.'
+'Le musée est fermé le lundi.' | .\plamo-translate.exe --model 'G:\Models\plamo-3-translate-0.8b-Q4_K_M.gguf'
+```
+
+リポジトリのルートで次のコマンドを実行すると、Cランタイムを静的にリンクした `target\release\plamo-translate.exe` ができます。
+
+```powershell
+cargo rustc --locked --release -p plamo3-translate-rs --bin plamo-translate -- -C target-feature=+crt-static
+```
 
 [ビルドとテスト](docs/development.md) · [Quintによる形式検証](formal/README.md) · [設計](DESIGN.md) · [ライセンス](LICENSE) · [第三者通知](THIRD_PARTY_NOTICES.txt)

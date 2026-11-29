@@ -1,0 +1,27 @@
+--- a/compact_lang_det.cc
++++ b/compact_lang_det.cc
+@@ -354,6 +354,24 @@
+   return lang;
+ }
+ 
++// Expose the checked detector to C callers without C++ enum or vector types.
++extern "C" int CLD2_DetectChecked(const char *text, int length, int *languages,
++                                int *shares, int *count, bool *reliable) {
++  Language guesses[3]{};
++  double scores[3]{};
++  int valid = 0;
++  const auto primary = ExtDetectLanguageSummaryCheckUTF8(
++      text, length, true, nullptr, 0, guesses, shares, scores, nullptr, count, reliable, &valid);
++  for (int i = 0; i < 3; ++i) {
++    languages[i] = static_cast<int>(guesses[i]);
++  }
++  return static_cast<int>(primary);
++}
++
++extern "C" const char *CLD2_Tag(int language) {
++  return LanguageCode(static_cast<Language>(language));
++}
++
+ // Use this one ONLY if you can prove the the input text is valid UTF-8 by
+ // design because it went through a known-good conversion program.
+ //
