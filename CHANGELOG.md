@@ -1,8 +1,9 @@
 # Offline PDF Translator
 
-## 開発中
+## 0.4.1 Windows版（2026-12-01）
 
 - Windows版の画面とファイル選択をRustのGPUIで実装した。PDFの描画と翻訳にはRustの共通セッションを使い、OCRライブラリはC ABIで呼び出す。
+- Windows版にNSISインストーラーを追加した。ZIP版とインストーラー版に公式のPLaMo 3 Translate Q4_K_Mモデルを同梱する。
 
 ## 0.4.0（2026-11-27）
 

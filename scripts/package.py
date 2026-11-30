@@ -1,9 +1,10 @@
-"""Rebuild and verify the native release archive on the target OS."""
+"""Build the native release packages on the target OS."""
 import argparse
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,43 @@ def write_verified_archive(stage, destination):
         archive.rename(destination)
 
 
+def find_makensis():
+    on_path = shutil.which("makensis.exe")
+    if on_path:
+        return Path(on_path)
+    for variable in ("ProgramFiles(x86)", "ProgramFiles"):
+        if directory := os.environ.get(variable):
+            candidate = Path(directory) / "NSIS" / "makensis.exe"
+            if candidate.is_file():
+                return candidate
+    raise FileNotFoundError("Install NSIS 3 or add its makensis.exe to PATH.")
+
+
+def write_windows_installer(stage, destination, makensis):
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
+    version = next(p["version"] for p in metadata["packages"] if p["name"] == "pdf-windows-viewer")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError(f"Installer requires a three-part version: {version}")
+    files = sorted(stage.iterdir())
+    for file in files:
+        if not file.is_file() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", file.name):
+            raise ValueError(f"Expected a Windows payload file with a simple name: {file}")
+    manifest = destination.parent / "payload.nsh"
+    manifest.write_text(''.join(f'!insertmacro PayloadFile "{file.name}"\n' for file in files),
+                        encoding="ascii")
+    size_kib = (sum(file.stat().st_size for file in files) + 1023) // 1024
+    run([makensis, "/WX", "/INPUTCHARSET", "UTF8", f"/DVERSION={version}",
+         f"/DPLATFORM_PAYLOAD={stage}", f"/DPAYLOAD_LIST={manifest}",
+         f"/DSIZE_KIB={size_kib}", f"/DSETUP_FILE={destination}",
+         ROOT / "apps/windows/installer.nsi"])
+
+
+def sign_windows(binary, certificate):
+    run(["signtool", "sign", "/sha1", certificate, "/fd", "SHA256", binary])
+    run(["signtool", "verify", "/pa", binary])
+
+
 def package(args):
     if args.target != TARGET + "-release":
         raise ValueError("Package on the target operating system.")
@@ -104,13 +142,21 @@ def package(args):
         raise ValueError("Notarization requires --mac-identity.")
     if args.windows_cert and (MAC or not re.fullmatch(r"[A-Fa-f0-9]{40}", args.windows_cert)):
         raise ValueError("Expected a Windows certificate thumbprint.")
+    if args.windows_installer and sys.platform != "win32":
+        raise ValueError("NSIS packaging requires Windows.")
+    makensis = find_makensis() if args.windows_installer else None
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     dist = ROOT / "dist" / args.target / revision[:12]
     dist.mkdir(parents=True, exist_ok=True)
-    destination = dist / ("offline-pdf-translator-" + args.target + ".zip")
-    if destination.exists(): raise FileExistsError(destination)
+    archive = dist / ("offline-pdf-translator-" + args.target + ".zip")
+    installer = dist / "offline-pdf-translator-windows-x64-setup.exe"
+    destinations = [archive, installer] if makensis else [archive]
+    for destination in destinations:
+        if destination.exists():
+            raise FileExistsError(destination)
     with tempfile.TemporaryDirectory(dir=dist) as temp:
-        stage = Path(temp) / "payload"
+        temp = Path(temp)
+        stage = temp / "payload"
         build(stage)
         copy_model(args.model_file, stage)
         stage_reader_files(stage)
@@ -127,16 +173,24 @@ def package(args):
                 run(["xcrun", "stapler", "staple", bundle])
         if args.windows_cert:
             for binary in [stage / (EXE + ".exe"), stage / "pdf_ocr.dll"]:
-                run(["signtool", "sign", "/sha1", args.windows_cert, "/fd", "SHA256", binary])
-                run(["signtool", "verify", "/pa", binary])
-        write_verified_archive(stage, destination)
-    print(destination)
+                sign_windows(binary, args.windows_cert)
+        write_verified_archive(stage, temp / archive.name)
+        if makensis:
+            setup = temp / installer.name
+            write_windows_installer(stage, setup, makensis)
+            if args.windows_cert:
+                sign_windows(setup, args.windows_cert)
+        for destination in destinations:
+            (temp / destination.name).rename(destination)
+    for destination in destinations:
+        print(destination)
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--target", default=TARGET + "-release")
     p.add_argument("--model-file", required=True, type=Path)
     p.add_argument("--windows-cert")
+    p.add_argument("--windows-installer", action="store_true", help="Build an NSIS installer alongside the ZIP")
     p.add_argument("--mac-identity")
     p.add_argument("--notary-profile")
     package(p.parse_args())

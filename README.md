@@ -6,7 +6,9 @@ Built with PLaMo
 
 ## 使い方
 
-1. Windowsでは `offline-pdf-translator.exe`、Macでは `Offline PDF Translator.app` を起動します。
+Windows版はGitHub ReleasesからZIP版とインストーラー版を入手できます。インストーラー版は `offline-pdf-translator-windows-x64-setup.exe` を実行してセットアップします。ZIP版はフォルダーごと展開します。[GitHub Releases](https://github.com/matsuvr/pdf_side_by_side_translator/releases)
+
+1. Windowsのインストーラー版はスタートメニューの「Offline PDF Translator」、ZIP版は `offline-pdf-translator.exe`、Macは `Offline PDF Translator.app` を起動します。
 2. 「PDFを開く」で文書を選びます。矢印またはページ番号で移動できます。
 3. 原文は初期状態でページ全体を表示します。「−」「＋」、倍率の直接入力、「幅に合わせる」で調整できます。
 4. 原文はメニューの「ページの原文をコピー」でコピーできます。右側には生成中の訳文から順に表示され、そのまま選択・コピーできます。「検索」ではPDFの埋め込み本文から一致するページへ移動します。
