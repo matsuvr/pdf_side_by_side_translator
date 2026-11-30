@@ -463,6 +463,7 @@ impl Engine {
         tokens: usize,
         q_buf: &mut Vec<quant::Q8>,
     ) {
+        profiling::scope!("PLaMo::weight matmul");
         if let Some(matrix) = self.packed.get(&t.offset) {
             matrix.multiply(&self.pool, x, out, tokens, q_buf);
         } else if t.offset == self.plan.output.offset {
@@ -1501,6 +1502,7 @@ impl Session<'_> {
     }
 
     fn readout(&mut self, fast: bool) -> Result<u32> {
+        profiling::scope!("PLaMo::output head");
         let plan = &self.engine.plan;
         rms(&self.x, &plan.output_norm, &mut self.norm);
         if self.norm.iter().any(|v| !v.is_finite()) {
@@ -1549,6 +1551,7 @@ impl Session<'_> {
     }
 
     fn forward(&mut self, token: u32, readout: bool, fast: bool) -> Result<Option<u32>> {
+        profiling::scope!("PLaMo::single token forward");
         let e = self.engine;
         let g = &e.g;
         let plan = &e.plan;

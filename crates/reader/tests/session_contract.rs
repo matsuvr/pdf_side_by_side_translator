@@ -236,7 +236,11 @@ mod document {
     pub struct Document(String);
     pub struct Image {
         pub png: Arc<[u8]>,
-        pub size: (f64, f64),
+    }
+    impl Image {
+        pub fn png(&self) -> Result<Arc<[u8]>, String> {
+            Ok(self.png.clone())
+        }
     }
     pub enum OpenError {
         Password,
@@ -248,20 +252,26 @@ mod document {
             match path.to_str() {
                 Some(
                     name @ ("damaged" | "blank" | "replacement-marks" | "oversize" | "search"
-                    | "multi-match" | "und-doc"),
+                    | "multi-match" | "und-doc" | "viewport"),
                 ) => Ok(Self(name.to_owned())),
                 Some("locked") => Err(OpenError::Password),
                 _ => Err(OpenError::Message("unknown test document".into())),
             }
         }
         pub fn count(&self) -> usize {
-            if matches!(self.0.as_str(), "damaged" | "oversize" | "multi-match") {
+            if matches!(self.0.as_str(), "damaged" | "oversize" | "multi-match" | "viewport") {
                 2
             } else {
                 1
             }
         }
+        pub fn page_size(&self, _: usize) -> Result<(f64, f64), String> {
+            Ok((612., 792.))
+        }
         pub fn image(&self, page: usize) -> Result<Image, String> {
+            if self.0 == "viewport" {
+                return Err("embedded text should not need a raster".into());
+            }
             let size = match (self.0.as_str(), page) {
                 ("oversize", 0) => {
                     SMALL_PAGE_RENDERS.fetch_add(1, Ordering::SeqCst);
@@ -273,7 +283,6 @@ mod document {
             let marker = if self.0 == "und-doc" { 99u8 } else { 0u8 };
             Ok(Image {
                 png: vec![marker; size].into(),
-                size: (612.0, 792.0),
             })
         }
         pub fn render_tile(
@@ -596,6 +605,24 @@ fn ocr_failure_on_blank_extraction_reports_an_error() {
         assert_eq!(v.phase, Phase::Error);
         assert!(v.source.is_empty() && v.translation.is_empty() && !v.message.is_empty());
     }
+}
+
+#[test]
+fn viewport_navigation_publishes_geometry_without_rendering_a_snapshot() {
+    let (reader, changes) = Reader::for_viewport("model".into()).unwrap();
+    reader.open("viewport".into(), String::new());
+    let first = settled(&reader);
+    assert!(changes.try_recv().is_ok());
+    assert_eq!(first.phase, Phase::Ready);
+    assert!(first.png.is_empty() && first.tile_png.is_empty());
+    let doc = first.document.as_ref().unwrap();
+    reader.page(2);
+    let next = reader.view(first.revision).unwrap();
+    assert_eq!((next.page, next.page_size), (2, (612., 792.)));
+    assert!(std::sync::Arc::ptr_eq(doc, next.document.as_ref().unwrap()));
+    assert_eq!(&*settled(&reader).translation, "訳(PDF page 1)");
+    reader.open("locked".into(), String::new());
+    assert!(reader.view(u64::MAX).unwrap().document.is_none());
 }
 
 #[test]

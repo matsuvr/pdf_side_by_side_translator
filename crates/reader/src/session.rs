@@ -49,6 +49,8 @@ struct DocumentMemory {
 #[derive(Default, Clone)]
 pub struct View {
     pub revision: u64,
+    /// Present for viewers that rasterize their own viewport from the shared, read-only PDF.
+    pub document: Option<Arc<Document>>,
     pub image_id: u64,
     pub png: Arc<[u8]>,
     pub page_size: (f64, f64),
@@ -172,6 +174,7 @@ impl Diagnostics {
 }
 
 struct State {
+    viewport_events: Option<async_channel::Sender<()>>,
     view: View,
     search: Search,
     search_hit: Option<ActiveSearchHit>,
@@ -191,6 +194,7 @@ impl Default for State {
         let mut diagnostics = Diagnostics::default();
         diagnostics.record(DiagnosticCode::SessionStarted, 0, 0, 0.0);
         Self {
+            viewport_events: None,
             view: View::default(),
             search: Search::Idle,
             search_hit: None,
@@ -208,6 +212,13 @@ impl Default for State {
 }
 
 impl State {
+    fn changed(&mut self) {
+        self.view.revision += 1;
+        if let Some(tx) = &self.viewport_events {
+            let _ = tx.try_send(());
+        }
+    }
+
     fn remember_document_page(&mut self, page: u32) {
         let Some(path) = self.current_path.clone() else {
             return;
@@ -303,7 +314,7 @@ impl Shared {
         let mut state = self.state.lock().unwrap();
         if self.active(id) {
             change(&mut state.view);
-            state.view.revision += 1;
+            state.changed();
         }
     }
     fn record_diag(&self, code: DiagnosticCode, page: u32, outcome: u32, seconds: f64) {
@@ -317,14 +328,26 @@ impl Shared {
         state.current_layout = Arc::new(PageLayout::default());
         state.remember_document_page(page);
         let ocr_enabled = state.ocr.enabled;
+        let document = if page > 0 {
+            state.view.document.take()
+        } else {
+            None
+        };
+        let page_size = document
+            .as_ref()
+            .and_then(|doc| doc.page_size((page - 1) as usize).ok())
+            .unwrap_or_default();
         state.view = View {
-            revision: state.view.revision + 1,
+            document,
+            page_size,
+            revision: state.view.revision,
             page,
             count,
             phase: Phase::Loading,
             ocr_enabled,
             ..View::default()
         };
+        state.changed();
     }
     fn reload_source(&self, state: &mut State, id: u64) {
         let (page, count) = (state.view.page, state.view.count);
@@ -388,14 +411,14 @@ impl Shared {
                 state.search = Search::Idle;
                 state.view.search_hit_id = next_hit_id;
                 state.view.search_rects = rects.into();
-                state.view.revision += 1;
+                state.changed();
                 None
             }
             None => {
                 state.search_hit = None;
                 state.view.search_rects = Arc::from([]);
                 state.search = Search::Notice("一致する本文がありません。".into());
-                state.view.revision += 1;
+                state.changed();
                 None
             }
         }
@@ -423,7 +446,7 @@ impl Shared {
         } else {
             return;
         }
-        state.view.revision += 1;
+        state.changed();
     }
 }
 
@@ -474,7 +497,23 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(model: PathBuf) -> std::io::Result<Self> {
-        let shared = Arc::new(Shared::default());
+        Self::start(model, None)
+    }
+
+    /// The viewport owns display resolution and rendering. Wake it whenever a new view is available.
+    pub fn for_viewport(model: PathBuf) -> std::io::Result<(Self, async_channel::Receiver<()>)> {
+        let (tx, rx) = async_channel::bounded(1);
+        Ok((Self::start(model, Some(tx))?, rx))
+    }
+
+    fn start(model: PathBuf, events: Option<async_channel::Sender<()>>) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                viewport_events: events,
+                ..State::default()
+            }),
+            ..Shared::default()
+        });
         let (tx, rx) = mpsc::channel();
         let (infer, inputs) = mpsc::channel();
         let s = shared.clone();
@@ -544,7 +583,7 @@ impl Reader {
             }
             Action::Find { .. } if state.view.page > 0 => {
                 state.search = Search::Pending(id);
-                state.view.revision = id;
+                state.changed();
             }
             Action::RenderTile(_) if state.view.page > 0 => {}
             _ => return,
@@ -621,7 +660,7 @@ impl Reader {
             state.search = Search::Idle;
             state.search_hit = None;
             state.view.search_rects = Arc::from([]);
-            state.view.revision += 1;
+            state.changed();
         }
     }
     pub fn translation_options(&self, automatic: bool, easy: bool) {
@@ -658,7 +697,7 @@ impl Reader {
         }
         let id = state.view.revision + 1;
         self.shared.generation.store(id, Ordering::Release);
-        state.view.revision = id;
+        state.changed();
         if state.view.phase == Phase::Error {
             state.view.message = Arc::default();
         }
@@ -816,17 +855,27 @@ fn read_page(
     ocr: OcrMode,
 ) -> Result<CachedPage, String> {
     let index = (page - 1) as usize;
-    let image = doc.image(index)?;
+    let size = doc.page_size(index)?;
+    // The C viewer consumes PNG snapshots. The GPUI canvas drives its own raster worker
+    // and only needs a full-page image here if embedded text requires OCR.
+    let viewport = shared.state.lock().unwrap().viewport_events.is_some();
+    let mut image = None;
+    let mut png = Arc::default();
+    if !viewport {
+        let full_page = doc.image(index)?;
+        png = full_page.png()?;
+        shared.update(id, |v| {
+            if v.png.is_empty() {
+                v.png = png.clone();
+                v.image_id = id;
+                v.page_size = size;
+            }
+        });
+        image = Some(full_page);
+    }
     if !shared.active(id) {
         return Err("cancelled".into());
     }
-    shared.update(id, |v| {
-        if v.png.is_empty() {
-            v.png = image.png.clone();
-            v.image_id = id;
-            v.page_size = image.size;
-        }
-    });
     let layout = Arc::new(doc.layout(index)?);
     let mut source: Arc<str> = layout.text.clone();
     let mut notice = Arc::default();
@@ -850,6 +899,13 @@ fn read_page(
         });
         let ocr_start = Instant::now();
         let use_worker = shared.use_ocr_worker.load(Ordering::Acquire);
+        let image = match image {
+            Some(image) => image,
+            None => {
+                profiling::scope!("OCR rasterize full PDF page");
+                doc.image(index)?
+            }
+        };
         match ocr::recognize(&image, &ocr.language, ocr.rotation, use_worker, || {
             !shared.active(id)
         }) {
@@ -867,7 +923,8 @@ fn read_page(
                     ocr_language = "und".into();
                     ocr_pending_language = true;
                     source = Arc::default();
-                    notice = "言語の自動判定に失敗。言語を選択すれば翻訳できる可能性があります。".into();
+                    notice =
+                        "言語の自動判定に失敗。言語を選択すれば翻訳できる可能性があります。".into();
                 } else if readable(&outcome.text) {
                     source = outcome.text.into();
                     ocr_language = outcome.language.into();
@@ -909,8 +966,8 @@ fn read_page(
         ocr_script_detected,
         ocr_pending_language,
         page,
-        png: image.png,
-        size: image.size,
+        png,
+        size,
         layout,
         source,
         notice,
@@ -932,6 +989,7 @@ fn next_search_cursor(text: &str, start: usize, end: usize) -> usize {
 }
 
 fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslate>) {
+    profiling::register_thread!("pdf");
     let mut document = None;
     let mut recent: VecDeque<CachedPage> = VecDeque::new();
     for Request { id, action } in rx {
@@ -949,7 +1007,8 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                             Ok(doc) => {
                                 let count = u32::try_from(doc.count())
                                     .map_err(|_| "ページ数が上限を超えています。")?;
-                                document = Some(doc);
+                                let doc = Arc::new(doc);
+                                document = Some(doc.clone());
                                 let initial_page = {
                                     let mut state = shared.state.lock().unwrap();
                                     let saved = state
@@ -958,11 +1017,17 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                                         .map(|m| m.last_page)
                                         .filter(|&p| p >= 1 && p <= count)
                                         .unwrap_or(1);
-                                    state.remember_document_page(saved);
                                     if shared.active(id) {
+                                        state.remember_document_page(saved);
+                                        if state.viewport_events.is_some() {
+                                            state.view.page_size = doc
+                                                .page_size((saved - 1) as usize)
+                                                .unwrap_or_default();
+                                            state.view.document = Some(doc);
+                                        }
                                         state.view.page = saved;
                                         state.view.count = count;
-                                        state.view.revision += 1;
+                                        state.changed();
                                     }
                                     state.diagnostics.record(
                                         DiagnosticCode::PdfOpened,
@@ -1032,7 +1097,7 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                                     width: tile.width,
                                     height: tile.height,
                                 };
-                                state.view.revision += 1;
+                                state.changed();
                             }
                         }
                         return Ok(());
@@ -1142,7 +1207,7 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                     if !shared.active(id) {
                         return Ok(());
                     }
-                    if state.view.png.is_empty() {
+                    if state.viewport_events.is_none() && state.view.png.is_empty() {
                         state.view.png = cached.png.clone();
                         state.view.image_id = id;
                         state.view.page_size = cached.size;
@@ -1155,7 +1220,7 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                     state.view.ocr_pending_language = cached.ocr_pending_language;
                     state.view.source = cached.source.clone();
                     state.view.message = cached.notice.clone();
-                    state.view.revision += 1;
+                    state.changed();
                     state.translation_task(id)
                 };
                 const PAGE_CACHE_LIMIT: usize = 24 * 1024 * 1024;
@@ -1336,6 +1401,7 @@ fn translate_with_recovery(
 }
 
 fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf) {
+    profiling::register_thread!("translation");
     let mut model: Option<Translator> = None;
     let mut loaded_path: Option<PathBuf> = None;
     let mut cache = Cache::new();
@@ -1350,6 +1416,7 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
         if !shared.active(id) {
             continue;
         }
+        profiling::scope!("Reader::translate page");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<Arc<str>, TranslateFailure> {
                 let selected = selected.as_ref().unwrap_or(&path);
@@ -1421,6 +1488,7 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
                         if last_publish.is_none_or(|last| {
                             now.duration_since(last) >= Duration::from_millis(75)
                         }) {
+                            profiling::scope!("Reader::publish translation");
                             last_publish = Some(now);
                             shared.update(id, |v| v.translation = partial.into());
                         }

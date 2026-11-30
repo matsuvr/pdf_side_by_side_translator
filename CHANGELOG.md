@@ -2,7 +2,8 @@
 
 ## 0.4.1 Windows版（2026-12-01）
 
-- Windows版の画面とファイル選択をRustのGPUIで実装した。PDFの描画と翻訳にはRustの共通セッションを使い、OCRライブラリはC ABIで呼び出す。
+- Windows版の閲覧画面をRustのGPUIで実装した。PDFを開くときはWindows標準のダイアログを使う。
+- WindowsのPDF描画をワーカーに分け、連続操作では最新の描画要求を優先する。表示済みのページ画像をメモリ内で再利用する。
 - Windows版にNSISインストーラーを追加した。ZIP版とインストーラー版に公式のPLaMo 3 Translate Q4_K_Mモデルを同梱する。
 
 ## 0.4.0（2026-11-27）

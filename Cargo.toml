@@ -4,6 +4,9 @@ exclude = ["experiments/metal-q4"]
 default-members = ["crates/reader"]
 resolver = "3"
 
+[workspace.dependencies]
+profiling = "1.0.18"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

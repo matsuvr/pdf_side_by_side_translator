@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -50,6 +51,7 @@ pub struct ModelInfo {
 }
 
 fn open_gguf(path: &Path) -> Result<(plamo3_translate_rs::Engine, ModelInfo), String> {
+    profiling::scope!("Load GGUF");
     let file = File::open(path)
         .map_err(|_| format!("モデルファイルを開けません。アプリと同じフォルダーに {MODEL} を置くか、「モデル設定」から選択してください。"))?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -62,16 +64,35 @@ fn open_gguf(path: &Path) -> Result<(plamo3_translate_rs::Engine, ModelInfo), St
     bytes
         .try_reserve_exact(size + 1)
         .map_err(|_| "モデル用のメモリを確保できません。")?;
-    file.take(len + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    {
+        profiling::scope!("Read GGUF");
+        file.take(len + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+    }
     if bytes.len() != size {
         return Err("読み込み中にモデルファイルのサイズが変化しました。".into());
     }
-    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let digest: [u8; 32] = {
+        profiling::scope!("Hash GGUF");
+        // This identifies identical model contents in the in-memory translation cache.
+        // Use a small pool so hashing does not occupy every core while the UI draws.
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+            Ok(pool) => pool.install(|| {
+                *blake3::Hasher::new()
+                    .update_rayon(&bytes)
+                    .finalize()
+                    .as_bytes()
+            }),
+            Err(_) => *blake3::hash(&bytes).as_bytes(),
+        }
+    };
     let threads = plamo3_translate_rs::recommended_threads();
-    let engine = plamo3_translate_rs::Engine::from_snapshot(bytes, threads)
-        .map_err(|e| e.to_string())?;
+    let engine = {
+        profiling::scope!("Initialize PLaMo engine");
+        plamo3_translate_rs::Engine::from_snapshot(bytes, threads).map_err(|e| e.to_string())?
+    };
     let info = ModelInfo {
         backend: plamo3_translate_rs::backend_label(),
         context: engine.context() as u32,

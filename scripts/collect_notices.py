@@ -47,6 +47,9 @@ def collect():
     add("Tesseract 5.5.0 / tessdata_fast (OCR recognition models)", [ocr_sources / "Tesseract/LICENSE"])
     add("Leptonica 1.85.0", [ocr_sources / "Leptonica/leptonica-license.txt"])
     add("CLD2", [ocr_sources / "CLD2/LICENSE"])
+    if not MAC:
+        add("GPUIFileManager (model picker address bar)", [ROOT / "licenses/GPUIFileManager-MIT.txt"])
+        add("Microsoft Fluent System Icons", [ROOT / "licenses/Fluent-System-Icons-MIT.txt"])
     sections = ["Offline PDF Translator — Built with PLaMo", target, "\n".join(inventory)]
     sections.extend("--- " + ", ".join(owners) + " ---\n" + text for text, owners in notices.items())
     return "\n\n".join(sections) + "\n"

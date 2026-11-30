@@ -697,6 +697,7 @@ pub(super) fn single(
     out: &mut [f32],
     scratch: &mut Vec<f32>,
 ) {
+    profiling::scope!("PLaMo::decode attention");
     let window = DecodeWindow::at(cache, pos);
     #[cfg(target_arch = "x86_64")]
     if std::is_x86_feature_detected!("avx2")
@@ -1156,6 +1157,7 @@ pub(super) fn prefill(
     evicted: &EvictedRows,
     out: &mut [f32],
 ) {
+    profiling::scope!("PLaMo::prefill attention");
     #[cfg(target_arch = "x86_64")]
     if std::is_x86_feature_detected!("avx2")
         && std::is_x86_feature_detected!("fma")

@@ -9,6 +9,8 @@ name = "pdf_reader"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+async-channel = "2"
+blake3 = { version = "1.8", features = ["rayon"] }
 hayro = "0.9.0"
 png = "0.18"
 unicode-normalization = "0.1"
@@ -16,6 +18,8 @@ sha2 = "0.10"
 font-kit = "0.14.3"
 unicode-bidi = "0.3"
 plamo3-translate-rs = { path = "../plamo" }
+profiling.workspace = true
+rayon = "1"
 
 [target.'cfg(windows)'.dependencies]
 memmap2 = "0.9"

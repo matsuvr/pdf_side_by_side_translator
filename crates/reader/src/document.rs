@@ -1,11 +1,11 @@
 use hayro::{
-    PixmapSettings, RenderCache, RenderSettings,
+    RenderCache, RenderSettings,
     hayro_interpret::{
         self as pdf, font::GlyphRun, hayro_cmap::BfString, util::{RectExt, TransformExt},
     },
     hayro_syntax::{DecryptionError, LoadPdfError, Pdf, page::Page},
     kurbo::{Affine, BezPath, Point, Rect, Shape},
-    vello_cpu::{self, Pixmap, RenderContext, color::palette::css::WHITE},
+    vello_cpu::{self, PixmapMut, RenderContext, color::palette::css::WHITE},
 };
 use std::{path::Path, sync::Arc};
 use unicode_normalization::UnicodeNormalization;
@@ -241,11 +241,86 @@ fn merge_line_rects(rects: Vec<PdfRect>) -> Vec<PdfRect> {
 pub struct Document(Pdf, pdf::InterpreterSettings);
 
 pub struct PageImage {
-    pub png: Arc<[u8]>,
     pub size: (f64, f64),
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+impl PageImage {
+    pub fn png(&self) -> Result<Arc<[u8]>, String> {
+        encode_png(&self.rgba, self.width, self.height).map(Into::into)
+    }
+}
+
+/// The cache borrows PDF resources and stays on the raster worker for this document.
+pub struct PageRenderer<'a> {
+    document: &'a Document,
+    cache: RenderCache<'a>,
+}
+
+impl PageRenderer<'_> {
+    /// Render an unrotated PDF region into a display-oriented, tightly packed RGBA buffer.
+    pub fn render(
+        &self,
+        index: usize,
+        rect: PdfRect,
+        scale: f64,
+        rotation: i32,
+    ) -> Result<PageImage, String> {
+        let page = self.document.page(index)?;
+        if !scale.is_finite()
+            || scale <= 0.0
+            || ![rect.x, rect.y, rect.width, rect.height]
+                .iter()
+                .all(|n| n.is_finite())
+            || rect.width <= 0.0
+            || rect.height <= 0.0
+        {
+            return Err("描画領域が不正です。".into());
+        }
+        // Keep a single upload bounded even on very large or high-DPI displays.
+        let scale = scale.min(4096.0 / rect.width.max(rect.height));
+        let w = (rect.width * scale).round().clamp(1., 4096.);
+        let h = (rect.height * scale).round().clamp(1., 4096.);
+        let (width, height, turn) = match rotation.rem_euclid(360) {
+            0 => (w, h, Affine::IDENTITY),
+            90 => (h, w, Affine::new([0., 1., -1., 0., h, 0.])),
+            180 => (w, h, Affine::new([-1., 0., 0., -1., w, h])),
+            270 => (h, w, Affine::new([0., -1., 1., 0., 0., w])),
+            _ => return Err("ページの回転角が不正です。".into()),
+        };
+        let (width, height) = (width as u16, height as u16);
+        let transform = turn
+            * Affine::scale_non_uniform(w / rect.width, h / rect.height)
+            * Affine::translate((-rect.x, -rect.y))
+            * page.initial_transform(true).to_kurbo();
+        let mut ctx = RenderContext::new(width, height);
+        hayro::render_into(
+            page,
+            &self.cache,
+            &self.document.1,
+            &RenderSettings::default(),
+            &mut ctx,
+            transform,
+        );
+        ctx.flush();
+        let mut rgba = vec![0; usize::from(width) * usize::from(height) * 4];
+        ctx.render_with(
+            PixmapMut::new(width, height, &mut rgba).unwrap(),
+            &mut vello_cpu::Resources::default(),
+            vello_cpu::RasterizerSettings {
+                target_init: vello_cpu::TargetInit::Clear(WHITE),
+                ..Default::default()
+            },
+        );
+        Ok(PageImage {
+            width: width.into(),
+            height: height.into(),
+            size: (rect.width, rect.height),
+            rgba,
+        })
+    }
 }
 
 pub struct RenderedTile {
@@ -258,6 +333,7 @@ pub struct RenderedTile {
 
 impl Document {
     pub fn open(path: &Path, password: &str) -> Result<Self, OpenError> {
+        profiling::scope!("PDF open and parse");
         // Deny concurrent writers on Windows so even a multi-GB sparse file
         // can be paged directly. On Unix an owned snapshot survives truncation.
         #[cfg(windows)]
@@ -292,37 +368,37 @@ impl Document {
             .get(index)
             .ok_or_else(|| "ページが見つかりません。".into())
     }
-    pub fn image(&self, index: usize) -> Result<PageImage, String> {
-        let page = self.page(index)?;
-        let (w, h) = page.render_dimensions();
+    pub fn page_size(&self, index: usize) -> Result<(f64, f64), String> {
+        let (w, h) = self.page(index)?.render_dimensions();
         if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
             return Err("ページの寸法を取得できません。".into());
         }
-        let scale = (2048.0 / w.max(h)).min(3.0);
-        if w * scale < 1.0 || h * scale < 1.0 {
+        Ok((w.into(), h.into()))
+    }
+
+    pub fn renderer(&self) -> PageRenderer<'_> {
+        PageRenderer {
+            document: self,
+            cache: RenderCache::new(),
+        }
+    }
+
+    pub fn image(&self, index: usize) -> Result<PageImage, String> {
+        let (width, height) = self.page_size(index)?;
+        let scale = (2048.0 / width.max(height)).min(3.0);
+        if width * scale < 1. || height * scale < 1. {
             return Err("ページの縦横比を表示できません。".into());
         }
-        let pixels = hayro::render(
-            page,
-            &RenderCache::new(),
-            &self.1,
-            &RenderSettings::default(),
-            &PixmapSettings {
-                x_scale: scale,
-                y_scale: scale,
-                bg_color: WHITE,
+        self.renderer().render(
+            index,
+            PdfRect {
+                width,
+                height,
+                ..Default::default()
             },
-        );
-        let (width, height) = (u32::from(pixels.width()), u32::from(pixels.height()));
-        let rgba = pixels.data_as_u8_slice();
-        let png = encode_png(rgba, width, height)?;
-        Ok(PageImage {
-            png: png.into(),
-            size: (w.into(), h.into()),
-            width,
-            height,
-            rgba: rgba.to_vec(),
-        })
+            scale,
+            0,
+        )
     }
 
     pub fn render_tile(
@@ -358,43 +434,24 @@ impl Document {
         if rh * eff_scale > max_side {
             eff_scale = max_side / rh;
         }
-        let px_w = (rw * eff_scale).ceil().clamp(1.0, max_side) as u16;
-        let px_h = (rh * eff_scale).ceil().clamp(1.0, max_side) as u16;
-
-        let mut ctx = RenderContext::new(px_w, px_h);
-        let transform = Affine::translate((-x0 * eff_scale, -y0 * eff_scale))
-            * Affine::scale(eff_scale)
-            * page.initial_transform(true).to_kurbo();
-        hayro::render_into(
-            page,
-            &RenderCache::new(),
-            &self.1,
-            &RenderSettings::default(),
-            &mut ctx,
-            transform,
-        );
-        ctx.flush();
-
-        let mut pixmap = Pixmap::new(px_w, px_h);
-        ctx.render_with(
-            &mut pixmap,
-            &mut vello_cpu::Resources::default(),
-            vello_cpu::RasterizerSettings {
-                target_init: vello_cpu::TargetInit::Clear(WHITE),
-                ..Default::default()
-            },
-        );
-        let png = encode_png(pixmap.data_as_u8_slice(), u32::from(px_w), u32::from(px_h))?;
-        Ok(RenderedTile {
-            png: png.into(),
+        let rect = PdfRect {
             x: x0,
             y: y0,
-            width: f64::from(px_w) / eff_scale,
-            height: f64::from(px_h) / eff_scale,
+            width: rw,
+            height: rh,
+        };
+        let image = self.renderer().render(index, rect, eff_scale, 0)?;
+        Ok(RenderedTile {
+            png: image.png()?,
+            x: x0,
+            y: y0,
+            width: rw,
+            height: rh,
         })
     }
 
     pub fn layout(&self, index: usize) -> Result<PageLayout, String> {
+        profiling::scope!("PDF text extraction and layout");
         let page = self.page(index)?;
         let crop = page.intersected_crop_box().to_kurbo().abs();
         let to_display = page.initial_transform(true).to_kurbo();

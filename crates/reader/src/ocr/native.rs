@@ -321,6 +321,7 @@ pub(super) fn recognize(
     use_worker: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<OcrOutcome, OcrError> {
+    profiling::scope!("OCR recognize page");
     if cancelled() {
         return Err(OcrError::Cancelled);
     }
@@ -334,7 +335,10 @@ pub(super) fn recognize(
     if image.rgba.len() != count * 4 {
         return Err(error(INVALID_SIZE));
     }
-    let (grayscale, width, height) = rotate_grayscale(&image.rgba, width, height, rotation);
+    let (grayscale, width, height) = {
+        profiling::scope!("OCR grayscale and rotate");
+        rotate_grayscale(&image.rgba, width, height, rotation)
+    };
     let page_width = if rotation % 180 != 0 {
         image.size.1
     } else {

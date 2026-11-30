@@ -98,6 +98,7 @@ impl Drop for ProcessAttributes {
 }
 
 fn launch_worker(mapping: &OwnedHandle, job: &OwnedHandle) -> Result<OwnedHandle, OcrError> {
+    profiling::scope!("OCR start worker process");
     let exe = std::env::current_exe().map_err(|err| os_error("Locate OCR executable", err))?;
     let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
     let mapping = mapping.as_raw_handle();
@@ -162,6 +163,7 @@ pub(in crate::ocr::native) fn read(
     language: Option<usize>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Reading, OcrError> {
+    profiling::scope!("OCR subprocess and shared memory");
     let deadline = Instant::now() + TIMEOUT;
     check_active(deadline, cancelled)?;
     let inherit = SECURITY_ATTRIBUTES {
@@ -214,12 +216,15 @@ pub(in crate::ocr::native) fn read(
     }
     check_active(deadline, cancelled)?;
     let process = launch_worker(&handle, &job)?;
-    loop {
-        let interval = wait_interval(deadline, cancelled)?.as_millis().max(1) as u32;
-        match unsafe { WaitForSingleObject(process.as_raw_handle(), interval) } {
-            WAIT_OBJECT_0 => break,
-            WAIT_TIMEOUT => (),
-            _ => return Err(last_error("Wait for OCR worker")),
+    {
+        profiling::scope!("OCR wait for worker");
+        loop {
+            let interval = wait_interval(deadline, cancelled)?.as_millis().max(1) as u32;
+            match unsafe { WaitForSingleObject(process.as_raw_handle(), interval) } {
+                WAIT_OBJECT_0 => break,
+                WAIT_TIMEOUT => (),
+                _ => return Err(last_error("Wait for OCR worker")),
+            }
         }
     }
     check_active(deadline, cancelled)?;

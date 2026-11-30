@@ -1,17 +1,21 @@
 use std::{
     ops::Range,
     path::PathBuf,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gpui::{prelude::*, *};
 use pdf_reader::{PagePosition, PdfRect, Phase, Reader, View};
 
 use crate::{
-    file_picker::FilePicker,
+    file_picker::{FilePicker, PickerAssets, PickerEvent},
     input::TextInput,
+    open_pdf_dialog,
     paper::{Paper, Zoom},
 };
+
+#[cfg(feature = "bench-support")]
+pub mod benchmark;
 
 const TITLE: &str = "Offline PDF Translator";
 const BACKGROUND: u32 = 0xf3f3f3;
@@ -62,7 +66,6 @@ enum Command {
     Auto,
     Style(bool),
     PickModel,
-    PickPath(PathBuf),
     Ocr,
     OcrLanguage(String),
     Help,
@@ -76,7 +79,7 @@ enum Command {
 
 enum Dialog {
     Info(&'static str, String),
-    Files(FilePicker),
+    ModelFile(Entity<FilePicker>),
     Password,
     TextSize,
 }
@@ -99,7 +102,6 @@ pub struct Viewer {
     search: Entity<TextInput>,
     password: Entity<TextInput>,
     font_input: Entity<TextInput>,
-    path_input: Entity<TextInput>,
     search_visible: bool,
     match_case: bool,
     automatic: bool,
@@ -111,10 +113,9 @@ pub struct Viewer {
     menu: Option<Menu>,
     paper_menu_position: Point<Pixels>,
     dialog: Option<Dialog>,
+    pdf_dialog_open: bool,
     languages: Vec<(String, String)>,
     language_choice: String,
-    last_tile: Instant,
-    cpu_time: Instant,
     cpu_last: Option<(u64, u64)>,
     cpu: Option<u64>,
 }
@@ -122,10 +123,12 @@ pub struct Viewer {
 impl Viewer {
     fn new(
         reader: Reader,
+        changes: async_channel::Receiver<()>,
         start: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        profiling::scope!("Viewer::new");
         let mut viewer = Self {
             reader,
             view: View::default(),
@@ -144,7 +147,6 @@ impl Viewer {
             search: cx.new(|cx| TextInput::new("PDF内を検索", false, cx)),
             password: cx.new(|cx| TextInput::new("パスワード", true, cx)),
             font_input: cx.new(|cx| TextInput::new("", false, cx)),
-            path_input: cx.new(|cx| TextInput::new("ファイルやフォルダーのパス", false, cx)),
             search_visible: false,
             match_case: false,
             automatic: true,
@@ -156,14 +158,13 @@ impl Viewer {
             menu: None,
             paper_menu_position: point(px(0.), px(0.)),
             dialog: None,
+            pdf_dialog_open: false,
             languages: pdf_reader::ocr_languages()
                 .lines()
                 .filter_map(|row| row.split_once('\t'))
                 .map(|(tag, label)| (tag.to_owned(), label.to_owned()))
                 .collect(),
             language_choice: String::new(),
-            last_tile: Instant::now(),
-            cpu_time: Instant::now(),
             cpu_last: None,
             cpu: None,
         };
@@ -171,12 +172,26 @@ impl Viewer {
         if let Some(path) = start.filter(|path| path.is_file()) {
             viewer.open(path, window, cx);
         }
+        cx.spawn_in(window, async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this
+                    .update_in(cx, |viewer, window, cx| viewer.update_view(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let clock = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                clock.timer(Duration::from_millis(32)).await;
+                clock.timer(Duration::from_secs(1)).await;
                 if this
-                    .update_in(cx, |viewer, window, cx| viewer.tick(window, cx))
+                    .update_in(cx, |viewer, _, cx| {
+                        viewer.cpu = cpu_percent(&mut viewer.cpu_last);
+                        cx.notify();
+                    })
                     .is_err()
                 {
                     break;
@@ -188,6 +203,7 @@ impl Viewer {
     }
 
     fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut App) {
+        profiling::scope!("Viewer::open PDF");
         self.save_position();
         self.recent.retain(|seen| seen != &path);
         self.recent.insert(0, path.clone());
@@ -219,12 +235,20 @@ impl Viewer {
         );
     }
 
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        profiling::scope!("Viewer::apply reader update");
         if let Some(next) = self.reader.view(self.view.revision) {
-            let new_page = next.image_id != self.view.image_id
-                || next.png.is_empty() != self.view.png.is_empty();
+            let new_document = match (&self.view.document, &next.document) {
+                (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
+                (None, None) => false,
+                _ => true,
+            };
+            if new_document {
+                self.paper.set_document(next.document.clone(), window, cx);
+            }
+            let new_page = new_document || next.page != self.view.page;
             if new_page {
-                self.paper.set_page(&next.png, next.page_size);
+                self.paper.set_page(next.page, next.page_size);
                 self.body_selection = None;
                 let previous = self.reader.get_position(next.page);
                 self.body_offset = Some(
@@ -239,14 +263,13 @@ impl Viewer {
                         ..Default::default()
                     });
                 }
-            } else if next.tile_id != self.view.tile_id {
-                self.paper.set_tile(&next.tile_png, next.tile_rect);
             }
             if new_page || next.search_hit_id != self.view.search_hit_id {
                 self.paper.search = next.search_rects.clone();
                 if let Some(mark) = self.paper.search.first().copied() {
                     self.paper.reveal(mark);
                 }
+                self.paper.request_frame(window);
             }
             if next.page != self.view.page {
                 let page = if next.page == 0 {
@@ -285,89 +308,72 @@ impl Viewer {
             self.body_offset = None;
             cx.notify();
         }
-        let label = if self.paper.ready() {
-            format!("{:.1}%", self.paper.magnification())
-        } else {
-            String::new()
-        };
-        if !self.zoom.read(cx).is_focused(window) && self.zoom.read(cx).value() != label {
-            self.zoom.update(cx, |input, cx| input.set(label, cx));
-            cx.notify();
-        }
-        if self.last_tile.elapsed() >= Duration::from_millis(120) {
-            self.last_tile = Instant::now();
-            let next = self.paper.tile_request(window.scale_factor());
-            if next != self.paper.tile_requested {
-                self.paper.tile_requested = next;
-                if let Some((scale, rect)) = next {
-                    self.reader
-                        .request_tile(scale, rect.x, rect.y, rect.width, rect.height);
-                }
-                cx.notify();
-            }
-        }
-        if self.cpu_time.elapsed() >= Duration::from_secs(1) {
-            self.cpu_time = Instant::now();
-            self.cpu = cpu_percent(&mut self.cpu_last);
-            cx.notify();
-        }
     }
 
-    fn navigate(&mut self, page: u32) {
+    fn navigate(&mut self, page: u32, window: &mut Window, cx: &mut Context<Self>) {
         if (1..=self.view.count).contains(&page) && page != self.view.page {
             self.save_position();
             self.reader.page(page);
+            self.update_view(window, cx);
         }
     }
 
-    fn pick(&mut self, model: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let start = if model {
-            None
-        } else {
-            self.path.as_deref().and_then(std::path::Path::parent)
-        };
-        let picker = FilePicker::new(model, start);
-        let path = picker.directory.to_string_lossy().into_owned();
-        self.dialog = Some(Dialog::Files(picker));
-        self.path_input.update(cx, |input, cx| {
-            input.set(path, cx);
-            input.focus_handle(cx).focus(window, cx);
-        });
-    }
-
-    fn pick_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog::Files(picker)) = self.dialog.as_mut() else {
+    fn pick_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
             return;
-        };
-        let path = if path.as_os_str().is_empty() {
-            path
-        } else {
-            picker.directory.join(path)
-        };
-        if path.as_os_str().is_empty() || path.is_dir() {
-            match picker.browse(path) {
-                Ok(()) => {
-                    let directory = picker.directory.to_string_lossy().into_owned();
-                    self.path_input
-                        .update(cx, |input, cx| input.set(directory, cx));
-                }
-                Err(error) => picker.error = Some(error.to_string()),
-            }
-        } else if path.is_file() && picker.accepts(&path) {
-            let model = picker.model;
-            self.dialog = None;
-            self.paper_focus.focus(window, cx);
-            if model {
-                self.reader.select_model(path);
-            } else {
-                self.open(path, window, cx);
-            }
-        } else {
-            picker.error = Some(format!(
-                ".{} ファイルまたはフォルダーを指定してください。",
-                picker.extension()
-            ));
         }
+        let receive = match open_pdf_dialog::open(window) {
+            Ok(receive) => receive,
+            Err(error) => {
+                self.open_info("PDFを開けませんでした", error);
+                return;
+            }
+        };
+        self.pdf_dialog_open = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = receive
+                .recv()
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                viewer.pdf_dialog_open = false;
+                match selected {
+                    Ok(Some(path))
+                        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) =>
+                    {
+                        if matches!(viewer.dialog.take(), Some(Dialog::Password)) {
+                            viewer.password.update(cx, |input, cx| input.set("", cx));
+                        }
+                        viewer.open(path, window, cx);
+                    }
+                    Ok(Some(_)) => viewer.open_info(
+                        "PDFを開けませんでした",
+                        "PDF ファイル (*.pdf) を指定してください。",
+                    ),
+                    Ok(None) => {}
+                    Err(error) => viewer.open_info("PDFを開けませんでした", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| FilePicker::new(window, cx));
+        cx.subscribe_in(&picker, window, |viewer, picker, event, window, cx| {
+            if !matches!(&viewer.dialog, Some(Dialog::ModelFile(active)) if active == picker) {
+                return;
+            }
+            viewer.dialog = None;
+            viewer.paper_focus.focus(window, cx);
+            if let PickerEvent::Open(path) = event {
+                viewer.reader.select_model(path.clone());
+            }
+            cx.notify();
+        })
+        .detach();
+        self.dialog = Some(Dialog::ModelFile(picker));
     }
 
     fn phase_label(&self) -> &'static str {
@@ -457,9 +463,12 @@ impl Viewer {
     }
 
     fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_dialog_open {
+            return;
+        }
         self.menu = None;
         match command {
-            Command::Open => self.pick(false, window, cx),
+            Command::Open => self.pick_pdf(window, cx),
             Command::ShowRecent => self.menu = Some(Menu::Recent),
             Command::Recent(path) => self.open(path, window, cx),
             Command::Close => {
@@ -470,8 +479,8 @@ impl Viewer {
                 window.set_window_title(TITLE);
             }
             Command::Quit => cx.quit(),
-            Command::Prev => self.navigate(self.view.page.saturating_sub(1)),
-            Command::Next => self.navigate(self.view.page.saturating_add(1)),
+            Command::Prev => self.navigate(self.view.page.saturating_sub(1), window, cx),
+            Command::Next => self.navigate(self.view.page.saturating_add(1), window, cx),
             Command::Copy => self.copy(window, cx),
             Command::CopySource => if !self.view.source.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.view.source.to_string()));
@@ -515,6 +524,7 @@ impl Viewer {
             }
             Command::PageNumber => self.page.focus_handle(cx).focus(window, cx),
             Command::Auto => {
+                profiling::scope!("Viewer::toggle automatic translation");
                 self.automatic = !self.automatic;
                 self.reader.translation_options(self.automatic, self.easy);
             }
@@ -522,8 +532,7 @@ impl Viewer {
                 self.easy = easy;
                 self.reader.translation_options(self.automatic, easy);
             }
-            Command::PickModel => self.pick(true, window, cx),
-            Command::PickPath(path) => self.pick_path(path, window, cx),
+            Command::PickModel => self.pick_model(window, cx),
             Command::Ocr => if self.view.count > 0 {
                 self.reader.image_reading(!self.view.ocr_enabled);
             },
@@ -538,10 +547,6 @@ impl Viewer {
             Command::ModelLicense => self.open_info("PLaMoコミュニティライセンス契約", Self::read_notice("PLaMo-Community-ja.txt")),
             Command::About => self.open_info("このアプリについて",
                 concat!("Offline PDF Translator ", env!("CARGO_PKG_VERSION"), "\n\nBuilt with PLaMo")),
-            Command::AcceptDialog if matches!(self.dialog, Some(Dialog::Files(_))) => {
-                let path = self.path_input.read(cx).value().trim().trim_matches('"');
-                self.pick_path(PathBuf::from(path), window, cx);
-            }
             Command::AcceptDialog => match self.dialog.take() {
                 Some(Dialog::Password) => if let Some(path) = self.path.clone() {
                     let password = self.password.read(cx).value().to_owned();
@@ -572,7 +577,6 @@ impl Viewer {
 
     fn set_zoom(&mut self, mode: Zoom) {
         self.paper.zoom = mode;
-        self.paper.tile_requested = None;
         self.paper.scroll_to(point(px(0.), px(0.)));
     }
 
@@ -582,6 +586,9 @@ impl Viewer {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_dialog_open || matches!(self.dialog, Some(Dialog::ModelFile(_))) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
         let editing = [
@@ -609,7 +616,7 @@ impl Viewer {
                 self.command(Command::AcceptDialog, window, cx);
             } else if self.page.read(cx).is_focused(window) {
                 if let Ok(page) = self.page.read(cx).value().trim().parse() {
-                    self.navigate(page);
+                    self.navigate(page, window, cx);
                 }
                 let page = self.view.page.to_string();
                 self.page.update(cx, |input, cx| input.set(page, cx));
@@ -1230,6 +1237,7 @@ impl Viewer {
                 }),
             )
             .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
+                profiling::scope!("Viewer::scroll PDF");
                 if v.paper.ready() {
                     let delta = e.delta.pixel_delta(px(38.));
                     if e.modifiers.control && delta.y != px(0.) {
@@ -1247,6 +1255,7 @@ impl Viewer {
                 }
             }))
             .child(self.paper.surface(marks))
+            .when_some(self.paper.render_error(), |d, reason| d.child(div().child(reason)))
             .when(!self.paper.ready(), |d| {
                 d.flex()
                     .items_center()
@@ -1287,6 +1296,8 @@ impl Viewer {
             )
         });
         let text = StyledText::new(self.body().to_owned()).with_highlights(selection);
+        #[cfg(feature = "bench-support")]
+        benchmark::text_in_frame(&self.view);
         self.body_layout = text.layout().clone();
         div()
             .id("translation-body")
@@ -1321,17 +1332,8 @@ impl Viewer {
 
     fn dialog_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (title, body, editor, close) = match self.dialog.as_ref()? {
+            Dialog::ModelFile(picker) => return Some(Self::modal(picker.clone())),
             Dialog::Info(title, body) => (*title, body.clone(), None, "閉じる"),
-            Dialog::Files(picker) => (
-                if picker.model {
-                    "モデルを選択"
-                } else {
-                    "PDFを開く"
-                },
-                picker.error.clone().unwrap_or_default(),
-                Some(self.path_input.clone()),
-                "キャンセル",
-            ),
             Dialog::Password => (
                 "PDFのパスワード",
                 "パスワードを入力してください。".to_owned(),
@@ -1364,134 +1366,77 @@ impl Viewer {
                 .child("コピー")
         });
         let confirm = editor.as_ref().map(|_| {
-            let label = if matches!(self.dialog, Some(Dialog::Files(_))) {
-                "開く"
-            } else {
-                "OK"
-            };
-            Self::button("dialog-ok", label, Command::AcceptDialog, true, cx)
+            Self::button("dialog-ok", "OK", Command::AcceptDialog, true, cx)
                 .bg(rgb(ACCENT))
                 .text_color(white())
                 .hover(|d| d.bg(rgb(0x146ac3)))
         });
-        let files = self.file_choices(cx);
-        Some(
-            deferred(
+        let panel = div()
+            .w(px(480.))
+            .max_w(relative(0.9))
+            .max_h(relative(0.88))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .shadow_lg()
+            .bg(rgb(0xfafafa))
+            .child(
                 div()
-                    .id("overlay")
-                    .absolute()
-                    .inset_0()
-                    .bg(rgba(0x00000053))
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(480.))
-                            .max_w(relative(0.9))
-                            .max_h(relative(0.88))
-                            .flex()
-                            .flex_col()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .shadow_lg()
-                            .bg(rgb(0xfafafa))
-                            .child(
-                                div()
-                                    .px(px(24.))
-                                    .pt(px(21.))
-                                    .pb(px(10.))
-                                    .text_size(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .id("dialog-body")
-                                    .px(px(24.))
-                                    .pb(px(16.))
-                                    .min_h(px(0.))
-                                    .overflow_y_scroll()
-                                    .child(body)
-                                    .children(editor)
-                                    .children(files),
-                            )
-                            .child(
-                                div()
-                                    .p(px(14.))
-                                    .flex()
-                                    .justify_end()
-                                    .gap(px(8.))
-                                    .border_t_1()
-                                    .border_color(rgb(BORDER))
-                                    .bg(rgb(BACKGROUND))
-                                    .children(copy)
-                                    .children(confirm)
-                                    .child(Self::button(
-                                        "dialog-close",
-                                        close,
-                                        Command::DismissDialog,
-                                        true,
-                                        cx,
-                                    )),
-                            ),
-                    ),
+                    .px(px(24.))
+                    .pt(px(21.))
+                    .pb(px(10.))
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
             )
-            .into_any_element(),
-        )
+            .child(
+                div()
+                    .id("dialog-body")
+                    .px(px(24.))
+                    .pb(px(16.))
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(body)
+                    .children(editor),
+            )
+            .child(
+                div()
+                    .p(px(14.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(BACKGROUND))
+                    .children(copy)
+                    .children(confirm)
+                    .child(Self::button(
+                        "dialog-close",
+                        close,
+                        Command::DismissDialog,
+                        true,
+                        cx,
+                    )),
+            );
+        Some(Self::modal(panel))
     }
 
-    fn file_choices(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let Some(Dialog::Files(picker)) = &self.dialog else {
-            return None;
-        };
-        let parent = picker
-            .directory
-            .parent()
-            .map_or_else(PathBuf::new, Into::into);
-        let up = Self::button(
-            "folder-up",
-            "上へ",
-            Command::PickPath(parent),
-            !picker.directory.as_os_str().is_empty(),
-            cx,
-        );
-        let entries = uniform_list(
-            "file-entries",
-            picker.entries.len(),
-            cx.processor(|viewer, range: Range<usize>, _, cx| {
-                let Some(Dialog::Files(picker)) = &viewer.dialog else {
-                    return Vec::new();
-                };
-                range
-                    .filter_map(|index| picker.entries.get(index).map(|entry| (index, entry)))
-                    .map(|(index, entry)| {
-                        let path = entry.path.clone();
-                        div()
-                            .id(index)
-                            .h(px(26.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(rgb(0xe7f1fd)))
-                            .on_click(cx.listener(move |viewer, _, window, cx| {
-                                viewer.command(Command::PickPath(path.clone()), window, cx);
-                            }))
-                            .child(if entry.directory {
-                                format!("›  {}", entry.name)
-                            } else {
-                                entry.name.clone()
-                            })
-                    })
-                    .collect()
-            }),
+    fn modal(panel: impl IntoElement) -> AnyElement {
+        deferred(
+            div()
+                .id("overlay")
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x00000053))
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(panel),
         )
-        .h(px(208.))
-        .w_full();
-        Some(div().mt(px(6.)).child(up).child(entries))
+        .into_any_element()
     }
 
     fn footer(&self) -> AnyElement {
@@ -1554,6 +1499,15 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        profiling::scope!("Viewer::render");
+        let label = if self.paper.ready() {
+            format!("{:.1}%", self.paper.magnification())
+        } else {
+            String::new()
+        };
+        if !self.zoom.read(cx).is_focused(window) && self.zoom.read(cx).value() != label {
+            self.zoom.update(cx, |input, cx| input.set(label, cx));
+        }
         let paper_popup = (self.menu == Some(Menu::Paper)).then(|| {
             let point = self.paper_menu_position;
             let x = point
@@ -1634,7 +1588,7 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::end_drag))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::end_drag))
             .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
-                if v.dialog.is_none()
+                if !v.pdf_dialog_open && v.dialog.is_none()
                     && let Some(path) = paths.paths().iter().find(|path| {
                         path.extension()
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
@@ -1699,12 +1653,23 @@ fn cpu_percent(last: &mut Option<(u64, u64)>) -> Option<u64> {
     (running * 100).checked_div(elapsed)
 }
 
-pub fn run(initial: Option<PathBuf>) -> Result<(), String> {
-    let platform = gpui_windows::WindowsPlatform::new(false).map_err(|error| error.to_string())?;
-    Application::with_platform(std::rc::Rc::new(platform)).run(move |cx| {
+pub fn run(
+    initial: Option<PathBuf>,
+    #[cfg(feature = "bench-support")] bench: Option<benchmark::Config>,
+) -> Result<(), String> {
+    let platform = {
+        profiling::scope!("Viewer::initialize Windows platform");
+        gpui_windows::WindowsPlatform::new(false).map_err(|error| error.to_string())?
+    };
+    let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(PickerAssets);
+    app.run(move |cx| {
+        profiling::scope!("Viewer::initialize window");
         crate::input::bind(cx);
-        let reader = pdf_reader::bundled_model()
-            .and_then(|path| Reader::new(path).map_err(|error| error.to_string()));
+        let model = pdf_reader::bundled_model();
+        #[cfg(feature = "bench-support")]
+        let model = bench.as_ref().map_or(model, |bench| Ok(bench.model.clone()));
+        let reader = model
+            .and_then(|path| Reader::for_viewport(path).map_err(|error| error.to_string()));
         let title = if reader.is_ok() {
             TITLE.into()
         } else {
@@ -1724,12 +1689,24 @@ pub fn run(initial: Option<PathBuf>) -> Result<(), String> {
             ..Default::default()
         };
         let window = match reader {
-            Ok(reader) => {
+            Ok((reader, changes)) => {
                 reader.set_use_ocr_worker(true);
                 cx.open_window(options, move |window, cx| {
-                    cx.new(move |cx| Viewer::new(reader, initial, window, cx))
+                    cx.new(move |cx| Viewer::new(reader, changes, initial, window, cx))
                 })
-                .map(|_| ())
+                .map(|window| {
+                    #[cfg(feature = "bench-support")]
+                    if let Some(bench) = bench {
+                        benchmark::start(bench, window, cx);
+                    }
+                    #[cfg(not(feature = "bench-support"))]
+                    let _ = window;
+                })
+            }
+            #[cfg(feature = "bench-support")]
+            Err(error) if bench.is_some() => {
+                bench.unwrap().finish(Err(error), cx);
+                return;
             }
             Err(error) => cx
                 .open_window(options, |_, cx| cx.new(|_| StartupError(error)))

@@ -1,6 +1,6 @@
 use super::*;
 
-/// Construct from the exact bytes whose digest was verified by the reader.
+/// Construct from the owned bytes of the model snapshot.
 impl Engine {
     pub fn from_snapshot(bytes: Vec<u8>, threads: usize) -> Result<Self> {
         Self::from_model(Weights::from_bytes(bytes)?, threads, 32768, false)
@@ -17,6 +17,7 @@ impl Engine {
         cancelled: impl Fn() -> bool,
         mut publish: impl FnMut(&str),
     ) -> Result<String> {
+        profiling::scope!("PLaMo::translate page");
         let request = TranslationRequest {
             text,
             target: if easy { "ja-easy" } else { "ja" },
@@ -31,17 +32,21 @@ impl Engine {
         let _guard = self.pool.enter();
         let mut session = self.session();
         let key = self.prefix_key(&request, &ids);
-        let reused = self.restore_prefix(&mut session, key.as_ref());
-        for chunk in ids[reused..].chunks(PREFILL_CHUNK) {
-            if cancelled() {
-                return Err(err("cancelled"));
+        {
+            profiling::scope!("PLaMo::prefill");
+            let reused = self.restore_prefix(&mut session, key.as_ref());
+            for chunk in ids[reused..].chunks(PREFILL_CHUNK) {
+                if cancelled() {
+                    return Err(err("cancelled"));
+                }
+                session.forward_batch(chunk)?;
             }
-            session.forward_batch(chunk)?;
-        }
-        if reused == 0 {
-            self.remember_prefix(&session, key.as_ref());
+            if reused == 0 {
+                self.remember_prefix(&session, key.as_ref());
+            }
         }
         let mut next = session.readout(true)?;
+        profiling::scope!("PLaMo::decode");
         let mut text = String::new();
         let mut tail = Vec::new();
         for generated in 0..=limit {

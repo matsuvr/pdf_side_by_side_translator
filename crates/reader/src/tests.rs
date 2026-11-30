@@ -69,7 +69,7 @@ fn protected_pdf_and_rendering() {
     let doc = Document::open(&path, "reader-fixture").ok().unwrap();
     assert!(doc.text(0).unwrap().contains("11 samples"));
     let image = doc.image(0).unwrap();
-    assert!(image.png.starts_with(b"\x89PNG") && image.width > 0 && image.height > 0);
+    assert!(image.png().unwrap().starts_with(b"\x89PNG") && image.width > 0 && image.height > 0);
     assert!(image.rgba.as_chunks::<4>().0.iter().any(|p| p[0] < 80));
     let japanese = open("P06-japanese-fallback.pdf").image(0).unwrap();
     assert!(
@@ -230,6 +230,34 @@ fn layout_selection_search_and_high_res_tile_rendering() {
     let tile = doc.render_tile(0, 12.0, 40.0, 40.0, 180.0, 120.0).unwrap();
     assert!(tile.png.starts_with(b"\x89PNG"));
     assert!(tile.width > 0.0 && tile.height > 0.0);
+}
+
+#[test]
+fn viewport_region_uses_pdf_coordinates_for_all_four_turns() {
+    // The fixture's blue image begins at (100, 92) in top-left page coordinates.
+    let document = open("P08-image.pdf");
+    let renderer = document.renderer();
+    let region = crate::PdfRect {
+        x: 80.,
+        y: 72.,
+        width: 100.,
+        height: 80.,
+    };
+    for (angle, width, height, outside, inside) in [
+        (0, 200, 160, (10, 10), (80, 60)),
+        (90, 160, 200, (149, 10), (99, 80)),
+        (180, 200, 160, (189, 149), (119, 99)),
+        (270, 160, 200, (10, 189), (60, 119)),
+    ] {
+        let frame = renderer.render(0, region, 2., angle).unwrap();
+        assert_eq!((frame.width, frame.height), (width, height));
+        let pixel = |(x, y): (u32, u32)| {
+            let i = ((y * width + x) * 4) as usize;
+            &frame.rgba[i..i + 4]
+        };
+        assert_eq!(pixel(outside), [255; 4], "{angle}");
+        assert_eq!(pixel(inside), [28, 82, 160, 255], "{angle}");
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]

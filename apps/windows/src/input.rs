@@ -71,6 +71,11 @@ impl TextInput {
         self.focus_handle.is_focused(window)
     }
 
+    pub fn select_contents(&mut self, cx: &mut Context<Self>) {
+        self.move_to(0, cx);
+        self.select_to(self.content.len(), cx);
+    }
+
     fn display_index(&self, index: usize) -> usize {
         if self.masked {
             self.content[..index].chars().count() * '•'.len_utf8()
@@ -115,8 +120,7 @@ impl TextInput {
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
-        self.select_to(self.content.len(), cx)
+        self.select_contents(cx);
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {

@@ -1,8 +1,28 @@
-use std::{cell::Cell, rc::Rc, sync::Arc};
+mod frames;
+
+use frames::{Frames, Request};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{prelude::*, *};
-use image::{Frame, RgbaImage};
-use pdf_reader::PdfRect;
+use pdf_reader::{Document, PdfRect};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::Win32::{Foundation::HWND, Graphics::Gdi::InvalidateRect};
+
+fn wake_paint(window: &Window) {
+    // The Windows backend normally waits for its next vsync to process dirty views.
+    // WM_PAINT lets GPUI present a ready page as soon as this entity update returns.
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(handle) = handle.as_raw()
+    {
+        unsafe {
+            let _ = InvalidateRect(Some(HWND(handle.hwnd.get() as _)), None, false);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
@@ -64,23 +84,9 @@ pub struct Paper {
     pub selecting: bool,
     pub pan_start: Option<(Point<Pixels>, Point<Pixels>)>,
     pub search: Arc<[PdfRect]>,
-    pub tile_requested: Option<(f64, PdfRect)>,
-    original: Option<RgbaImage>,
-    bitmap: Option<Arc<RenderImage>>,
-    tile: Option<(Arc<RenderImage>, PdfRect)>,
-}
-
-fn raster(image: &RgbaImage, angle: i32) -> Arc<RenderImage> {
-    let mut image = match angle {
-        90 => image::imageops::rotate90(image),
-        180 => image::imageops::rotate180(image),
-        270 => image::imageops::rotate270(image),
-        _ => image.clone(),
-    };
-    for pixel in image.pixels_mut() {
-        pixel.0.swap(0, 2); // GPUI's render images use BGRA.
-    }
-    Arc::new(RenderImage::new([Frame::new(image)]))
+    page_number: u32,
+    frames: Rc<RefCell<Frames>>,
+    updates: Option<Task<()>>,
 }
 
 impl Paper {
@@ -95,47 +101,62 @@ impl Paper {
             selecting: false,
             pan_start: None,
             search: Arc::default(),
-            tile_requested: None,
-            original: None,
-            bitmap: None,
-            tile: None,
+            page_number: 0,
+            frames: Rc::default(),
+            updates: None,
         }
     }
 
-    pub fn set_page(&mut self, png: &[u8], size: (f64, f64)) {
+    pub fn set_document<T: 'static>(
+        &mut self,
+        doc: Option<Arc<Document>>,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) {
+        self.updates = None;
+        let mut frames = self.frames.borrow_mut();
+        frames.clear(window);
+        if let Some(doc) = doc {
+            let replies = frames.start(doc);
+            let cache = self.frames.clone();
+            self.updates = Some(cx.spawn_in(window, async move |this, cx| {
+                while let Ok((request, result)) = replies.recv().await {
+                    if this
+                        .update_in(cx, |_, window, cx| {
+                            if cache.borrow_mut().accept(request, result, window) {
+                                cx.notify();
+                                wake_paint(window);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    pub fn set_page(&mut self, page_number: u32, size: (f64, f64)) {
+        self.page_number = page_number;
         self.page = (size.0 as f32, size.1 as f32);
-        self.original = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-            .ok()
-            .map(|image| image.into_rgba8());
-        self.bitmap = self
-            .original
-            .as_ref()
-            .map(|image| raster(image, self.angle));
-        self.tile = None;
-        self.tile_requested = None;
         self.selection = None;
+        self.selecting = false;
+        self.pan_start = None;
         self.pan = point(px(0.), px(0.));
     }
 
     pub fn rotate(&mut self, degrees: i32) {
         self.angle = (self.angle + degrees).rem_euclid(360);
-        self.bitmap = self
-            .original
-            .as_ref()
-            .map(|image| raster(image, self.angle));
-        self.tile = None;
-        self.tile_requested = None;
         self.pan = point(px(0.), px(0.));
     }
 
     pub fn ready(&self) -> bool {
-        self.bitmap.is_some()
+        self.page.0 > 0. && self.page.1 > 0.
     }
 
-    pub fn set_tile(&mut self, png: &[u8], rect: PdfRect) {
-        self.tile = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-            .ok()
-            .map(|image| (raster(&image.into_rgba8(), self.angle), rect));
+    pub fn render_error(&self) -> Option<String> {
+        self.frames.borrow().error().map(str::to_owned)
     }
 
     fn dimensions(&self) -> (f32, f32) {
@@ -184,56 +205,56 @@ impl Paper {
         }
     }
 
-    pub fn tile_request(&self, device_scale: f32) -> Option<(f64, PdfRect)> {
-        let bounds = self.bounds.get()?;
-        let projection = self.projection_for(bounds);
-        let (w, h) = self.page;
-        let scale = projection.scale * device_scale;
-        if !self.ready() || scale <= (2048. / w.max(h)).min(3.) * 1.12 {
-            return None;
+    pub fn request_frame(&self, window: &Window) {
+        if let Some(bounds) = self.bounds.get() {
+            let projection = self.projection_for(bounds);
+            if let Some(request) =
+                Request::visible(self.page_number, projection, bounds, window.scale_factor())
+                && self.frames.borrow_mut().prepare(request).is_some()
+            {
+                wake_paint(window);
+            }
         }
-        let (x0, y0) = projection.to_pdf(bounds.origin);
-        let (x1, y1) = projection.to_pdf(bounds.bottom_right());
-        let x = x0.min(x1).clamp(0., f64::from(w));
-        let y = y0.min(y1).clamp(0., f64::from(h));
-        let width = x0.max(x1).clamp(0., f64::from(w)) - x;
-        let height = y0.max(y1).clamp(0., f64::from(h)) - y;
-        (width >= 1. && height >= 1.).then_some((
-            f64::from(scale),
-            PdfRect {
-                x,
-                y,
-                width,
-                height,
-            },
-        ))
     }
 
     pub fn surface(&self, selection: Vec<PdfRect>) -> impl IntoElement + use<> {
         let saved_bounds = self.bounds.clone();
-        let bitmap = self.bitmap.clone();
-        let tile = self.tile.clone();
+        let frames = self.frames.clone();
         let search = self.search.clone();
         let (page, zoom, angle, pan) = (self.page, self.zoom, self.angle, self.pan);
-
+        let number = self.page_number;
         canvas(
-            move |bounds, _, _| {
+            move |bounds, window, _| {
+                profiling::scope!("Paper::prepare visible region");
                 saved_bounds.set(Some(bounds));
-                projection(bounds, page, zoom, angle, pan)
+                let position = projection(bounds, page, zoom, angle, pan);
+                let frame = Request::visible(number, position, bounds, window.scale_factor())
+                    .and_then(|request| {
+                        let mut frames = frames.borrow_mut();
+                        let frame = frames.prepare(request);
+                        #[cfg(feature = "bench-support")]
+                        if number == 1
+                            && matches!(zoom, Zoom::Manual(_))
+                            && frames.has_exact_image(request)
+                        {
+                            crate::viewer::benchmark::scroll_zoom_in_frame();
+                        }
+                        frame
+                    });
+                (position, frame)
             },
-            move |bounds, position, window, _| {
-                if let Some(image) = bitmap {
+            move |bounds, (position, frame), window, _| {
+                profiling::scope!("Paper::paint");
+                if page.0 > 0. && page.1 > 0. {
                     let dest = position.rect(PdfRect {
-                        x: 0.,
-                        y: 0.,
                         width: page.0.into(),
                         height: page.1.into(),
+                        ..Default::default()
                     });
                     window.paint_quad(fill(dest, white()));
-                    let _ = window.paint_image(bounds, dest, Corners::default(), image, 0, false);
                 }
-                if let Some((image, rect)) = tile {
-                    let _ = window.paint_image(
+                if let Some((rect, image)) = frame {
+                    let painted = window.paint_image(
                         bounds,
                         position.rect(rect),
                         Corners::default(),
@@ -241,6 +262,11 @@ impl Paper {
                         0,
                         false,
                     );
+                    #[cfg(feature = "bench-support")]
+                    if number == 1 && painted.is_ok() {
+                        crate::viewer::benchmark::first_page_painted();
+                    }
+                    let _ = painted;
                 }
                 for &mark in search.iter() {
                     window.paint_quad(fill(position.rect(mark), rgba(0xffcb456b)));
