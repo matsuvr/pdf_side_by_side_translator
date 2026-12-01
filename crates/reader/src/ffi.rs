@@ -422,6 +422,35 @@ pub unsafe extern "C" fn reader_poll(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_snapshot_comment(
+    p: *const View,
+    index: usize,
+    out: *mut ReaderComment,
+) -> u32 {
+    let (Some(row), Some(out)) = (
+        unsafe { p.as_ref() }.and_then(|v| v.comments.get(index)),
+        unsafe { out.as_mut() },
+    ) else {
+        return 0;
+    };
+    *out = ReaderComment {
+        source: row.original.source.as_bytes().into(),
+        translated_label: row.translated_label().as_bytes().into(),
+        rects: row.original.rects.as_ref().into(),
+        phase: row.phase as u32,
+    };
+    1
+}
+
+#[repr(C)]
+pub struct ReaderComment {
+    source: Bytes,
+    translated_label: Bytes,
+    rects: Rects,
+    phase: u32,
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_snapshot_free(p: *mut View) {
     if !p.is_null() {
         drop(unsafe { Box::from_raw(p) });

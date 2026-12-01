@@ -2291,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "pdf-reader"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-channel",
  "blake3",
@@ -2304,6 +2304,7 @@ dependencies = [
  "png",
  "profiling",
  "rayon",
+ "roxmltree 0.21.2",
  "serde_json",
  "sha2",
  "unicode-bidi",
@@ -2313,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "pdf-windows-viewer"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-channel",
  "find-msvc-tools",
@@ -2459,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "plamo3-translate-rs"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "profiling",
  "serde_json",

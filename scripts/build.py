@@ -71,7 +71,7 @@ def build(output=OUTPUT):
              "-Xlinker", "@executable_path/../Frameworks", "apps/macos/Viewer.swift", "-o", contents / "MacOS" / EXE], env=env)
         props = dict(CFBundleExecutable=EXE, CFBundleIdentifier="io.github.matsuvr.offline-pdf-translator",
                      CFBundleName=PRODUCT, CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
-                     CFBundleShortVersionString="0.4.1", CFBundleVersion="0.4.1", CFBundleIconFile="app-icon",
+                     CFBundleShortVersionString="0.4.2", CFBundleVersion="0.4.2", CFBundleIconFile="app-icon",
                      LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True, NSPrincipalClass="NSApplication",
                      CFBundleDocumentTypes=[dict(CFBundleTypeName="PDF", CFBundleTypeRole="Viewer",
                                                  LSHandlerRank="Alternate", LSItemContentTypes=["com.adobe.pdf"])])

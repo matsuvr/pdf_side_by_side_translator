@@ -151,6 +151,7 @@ mod session {
 }
 
 mod document {
+    pub use pdf_reader::PdfComment;
     use std::{
         path::Path,
         sync::Arc,
@@ -248,18 +249,33 @@ mod document {
     }
 
     impl Document {
+        pub fn comments(&self, page: usize) -> Result<Vec<PdfComment>, String> {
+            Ok(if self.0 == "comments" && page == 0 {
+                ["First note", "Second note"]
+                    .map(|s| PdfComment {
+                        source: s.into(),
+                        rects: Arc::default(),
+                    })
+                    .to_vec()
+            } else {
+                Vec::new()
+            })
+        }
         pub fn open(path: &Path, _: &str) -> Result<Self, OpenError> {
             match path.to_str() {
                 Some(
                     name @ ("damaged" | "blank" | "replacement-marks" | "oversize" | "search"
-                    | "multi-match" | "und-doc" | "viewport"),
+                    | "multi-match" | "und-doc" | "viewport" | "comments"),
                 ) => Ok(Self(name.to_owned())),
                 Some("locked") => Err(OpenError::Password),
                 _ => Err(OpenError::Message("unknown test document".into())),
             }
         }
         pub fn count(&self) -> usize {
-            if matches!(self.0.as_str(), "damaged" | "oversize" | "multi-match" | "viewport") {
+            if matches!(
+                self.0.as_str(),
+                "damaged" | "oversize" | "multi-match" | "viewport" | "comments"
+            ) {
                 2
             } else {
                 1
@@ -305,7 +321,7 @@ mod document {
         pub fn layout(&self, page: usize) -> Result<PageLayout, String> {
             let text = match self.0.as_str() {
                 "damaged" if page == 0 => "Readable embedded text \u{fffd}".to_owned(),
-                "blank" => String::new(),
+                "blank" | "comments" if page == 0 => String::new(),
                 "replacement-marks" => " \u{fffd}\n\u{fffd} ".to_owned(),
                 "multi-match" if page == 0 => "alpha beta alpha gamma".to_owned(),
                 "multi-match" => "second alpha page".to_owned(),
@@ -423,7 +439,13 @@ fn settled(reader: &Reader) -> View {
     let start = Instant::now();
     loop {
         if let Some(v) = reader.view(u64::MAX)
-            && matches!(v.phase, Phase::Ready | Phase::Error | Phase::Empty | Phase::Paused)
+            && matches!(
+                v.phase,
+                Phase::Ready | Phase::Error | Phase::Empty | Phase::Paused
+            )
+            && v.comments
+                .iter()
+                .all(|c| matches!(c.phase, Phase::Ready | Phase::Paused | Phase::Error))
         {
             return v;
         }
@@ -433,6 +455,42 @@ fn settled(reader: &Reader) -> View {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn comment_only_translation_survives_body_failure_and_obeys_reader_settings() {
+    let reader = Reader::new("model".into()).unwrap();
+    reader.translation_options(false, false);
+    reader.open("comments".into(), String::new());
+    let view = settled(&reader);
+    assert_eq!(view.phase, Phase::Error); // the blank page has no OCR result
+    assert_eq!(view.comments.len(), 2);
+    assert!(view.comments.iter().all(|c| c.phase == Phase::Paused));
+    reader.translation_options(true, false);
+    let view = settled(&reader);
+    assert_eq!(&*view.comments[0].translation, "訳(First note)");
+    assert_eq!(&*view.comments[1].translation, "訳(Second note)");
+    assert!(view.translation.is_empty());
+    reader.select_model("bad-model".into());
+    assert!(
+        settled(&reader)
+            .comments
+            .iter()
+            .all(|c| c.phase == Phase::Error)
+    );
+    reader.select_model("model".into());
+    reader.translation_options(true, true);
+    assert_eq!(
+        &*settled(&reader).comments[1].translation,
+        "やさしい訳(Second note)"
+    );
+    reader.page(2);
+    assert!(settled(&reader).comments.is_empty());
+    reader.page(1);
+    assert_eq!(
+        &*settled(&reader).comments[0].translation,
+        "やさしい訳(First note)"
+    );
 }
 
 #[test]

@@ -217,7 +217,11 @@ impl Paper {
         }
     }
 
-    pub fn surface(&self, selection: Vec<PdfRect>) -> impl IntoElement + use<> {
+    pub fn surface(
+        &self,
+        selection: Vec<PdfRect>,
+        comment: Arc<[PdfRect]>,
+    ) -> impl IntoElement + use<> {
         let saved_bounds = self.bounds.clone();
         let frames = self.frames.clone();
         let search = self.search.clone();
@@ -273,6 +277,23 @@ impl Paper {
                 }
                 for mark in selection {
                     window.paint_quad(fill(position.rect(mark), rgba(0x4099f765)));
+                }
+                for &mark in comment.iter() {
+                    let rect = position.rect(mark);
+                    if mark.width == 0. && mark.height == 0. {
+                        let halo = rect.dilate(px(12.));
+                        window.paint_drop_shadows(
+                            halo,
+                            px(12.).into(),
+                            &[BoxShadow::new(px(0.), px(0.), rgba(0xffad00d0).into())
+                                .blur_radius(px(9.))],
+                        );
+                        window.paint_quad(
+                            fill(rect.dilate(px(3.)), rgba(0xe5930099)).corner_radii(px(3.)),
+                        );
+                    } else {
+                        window.paint_quad(fill(rect.dilate(px(0.5)), rgba(0xffac006e)));
+                    }
                 }
             },
         )

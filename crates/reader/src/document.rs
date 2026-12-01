@@ -10,6 +10,9 @@ use hayro::{
 use std::{path::Path, sync::Arc};
 use unicode_normalization::UnicodeNormalization;
 
+mod comments;
+pub use comments::PdfComment;
+
 pub const SOURCE_LIMIT: usize = 256 * 1024;
 
 pub enum OpenError {

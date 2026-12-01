@@ -89,8 +89,40 @@ def write_transformed_text_pdf(path):
     return [line[3] for line in lines[:5]] + [lines[i][3] for i in (5, 7, 6, 8)]
 
 
+def write_comments_pdf(path):
+    # Give the rotated page its own annotations at the same user-space coordinates.
+    page = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [40 60 560 740] "
+            b"/Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R ")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>",
+        b"", b"", page + b">>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        stream(b"BT /F1 18 Tf 76 660 Td (Sensor readings) Tj 0 -40 Td /F1 12 Tf "
+               b"(The first sensor measures temperature.) Tj 0 -20 Td (The second measures pressure.) Tj ET"),
+    ]
+    for page_id, rotation in [(3, 0), (4, 90)]:
+        note = len(objects) + 1
+        refs = " ".join(f"{n} 0 R" for n in range(note, note + 5))
+        objects[page_id - 1] = page + f"/Rotate {rotation} /Annots [{refs}] >>".encode()
+        objects.extend([
+            b"<< /Type /Annot /Subtype /Text /Rect [70 654 82 666] /Contents (Check the title.) "
+            + f"/Popup {note + 2} 0 R >>".encode(),
+            b"<< /Type /Annot /Subtype /Highlight /Rect [75 597 295 633] "
+            b"/QuadPoints [76 632 291 632 76 617 291 617 76 612 247 612 76 597 247 597] "
+            b"/Contents <FEFF" + "Compare both sensors.".encode("utf-16-be").hex().encode() + b"> >>",
+            f"<< /Type /Annot /Subtype /Popup /Parent {note} 0 R ".encode()
+            + b"/Rect [260 400 480 660] /Contents (Duplicate popup) >>",
+            b"<< /Type /Annot /Subtype /Link /Rect [76 620 291 632] /Contents (Link description) >>",
+            f"<< /Type /Annot /Subtype /Text /IRT {note + 1} 0 R ".encode()
+            + b"/Rect [400 500 412 512] /RC (<body><p>Check the units.</p></body>) >>",
+        ])
+    objects_pdf(path, objects)
+
+
 def main():
     root = ROOT / "tests/fixtures"
+    write_comments_pdf(root / "P16-comments.pdf")
     pages = [
         [(48, 736, 22, "Offline PDF Translator"),
          (48, 696, 12, "The device has 3 sensors. It does not use the network."),

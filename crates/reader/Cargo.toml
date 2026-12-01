@@ -1,6 +1,6 @@
 [package]
 name = "pdf-reader"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 license = "MIT"
 
@@ -13,6 +13,7 @@ async-channel = "2"
 blake3 = { version = "1.8", features = ["rayon"] }
 hayro = "0.9.0"
 png = "0.18"
+roxmltree = "0.21"
 unicode-normalization = "0.1"
 sha2 = "0.10"
 font-kit = "0.14.3"

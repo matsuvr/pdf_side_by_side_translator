@@ -5,6 +5,8 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
+mod comments;
+use comments::{CommentPanes, CommentSide};
 use pdf_reader::{PagePosition, PdfRect, Phase, Reader, View};
 
 use crate::{
@@ -97,6 +99,7 @@ pub struct Viewer {
     body_selection: Option<(usize, usize)>,
     body_dragging: bool,
     body_offset: Option<f64>,
+    comments: CommentPanes,
     page: Entity<TextInput>,
     zoom: Entity<TextInput>,
     search: Entity<TextInput>,
@@ -142,6 +145,7 @@ impl Viewer {
             body_selection: None,
             body_dragging: false,
             body_offset: None,
+            comments: CommentPanes::new(cx),
             page: cx.new(|cx| TextInput::new("", false, cx)),
             zoom: cx.new(|cx| TextInput::new("", false, cx)),
             search: cx.new(|cx| TextInput::new("PDF内を検索", false, cx)),
@@ -247,6 +251,9 @@ impl Viewer {
                 self.paper.set_document(next.document.clone(), window, cx);
             }
             let new_page = new_document || next.page != self.view.page;
+            if new_page || next.comments.is_empty() && !self.view.comments.is_empty() {
+                self.comments.reset();
+            }
             if new_page {
                 self.paper.set_page(next.page, next.page_size);
                 self.body_selection = None;
@@ -436,7 +443,9 @@ impl Viewer {
     }
 
     fn copy(&self, window: &Window, cx: &mut App) {
-        let string = if self.paper_focus.is_focused(window) || self.menu == Some(Menu::Paper) {
+        let string = if self.comments.focused(window) {
+            self.comments.copy(&self.view)
+        } else if self.paper_focus.is_focused(window) || self.menu == Some(Menu::Paper) {
             self.paper
                 .selection
                 .map(|(a, b)| self.reader.selection_text(a, b))
@@ -485,7 +494,9 @@ impl Viewer {
             Command::CopySource => if !self.view.source.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.view.source.to_string()));
             },
-            Command::SelectAll => if self.paper_focus.is_focused(window) {
+            Command::SelectAll => if self.comments.focused(window) {
+                self.comments.select_all(&self.view);
+            } else if self.paper_focus.is_focused(window) {
                 self.paper.selection = Some((0, usize::MAX));
             } else {
                 self.body_selection = Some((0, self.body().len()));
@@ -1254,8 +1265,10 @@ impl Viewer {
                     cx.notify();
                 }
             }))
-            .child(self.paper.surface(marks))
-            .when_some(self.paper.render_error(), |d, reason| d.child(div().child(reason)))
+            .child(self.paper.surface(marks, self.comments.anchors(&self.view)))
+            .when_some(self.paper.render_error(), |d, reason| {
+                d.child(div().child(reason))
+            })
             .when(!self.paper.ready(), |d| {
                 d.flex()
                     .items_center()
@@ -1265,6 +1278,7 @@ impl Viewer {
         div()
             .flex_1()
             .min_h(px(0.))
+            .min_w(px(0.))
             .flex()
             .items_center()
             .gap(px(3.))
@@ -1303,6 +1317,7 @@ impl Viewer {
             .id("translation-body")
             .flex_1()
             .min_h(px(0.))
+            .min_w(px(0.))
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.body_scroll)
@@ -1475,6 +1490,8 @@ impl Viewer {
             self.split = (f32::from(event.position.x) / f32::from(window.viewport_size().width))
                 .clamp(0.2, 0.8);
             cx.notify();
+        } else if self.comments.drag(event.position) {
+            cx.notify();
         } else if self.body_dragging {
             if let Some((start, _)) = self.body_selection {
                 let index = self
@@ -1491,6 +1508,7 @@ impl Viewer {
 
     fn end_drag(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.resizing = false;
+        self.comments.dragging = false;
         self.body_dragging = false;
         self.paper.selecting = false;
         self.paper.pan_start = None;
@@ -1540,7 +1558,16 @@ impl Render for Viewer {
                     .flex()
                     .flex_col()
                     .child(self.paper_header(cx))
-                    .child(self.paper_body(cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(self.paper_body(cx))
+                            .when(!self.view.comments.is_empty(), |d| {
+                                d.child(self.comment_pane(CommentSide::Original, cx))
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -1563,7 +1590,16 @@ impl Render for Viewer {
                     .flex()
                     .flex_col()
                     .child(self.translation_header(cx))
-                    .child(self.translation_body(cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .child(self.translation_body(cx))
+                            .when(!self.view.comments.is_empty(), |d| {
+                                d.child(self.comment_pane(CommentSide::Translated, cx))
+                            }),
+                    ),
             );
         div()
             .id("viewer")
