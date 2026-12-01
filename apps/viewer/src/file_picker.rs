@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{prelude::*, *};
 
-use crate::input::TextInput;
+use crate::{file_dialog::FileKind, input::TextInput};
 use files::{Entry, Place, Target, read_target};
 
 const INK: u32 = 0x1a1a1a;
@@ -19,39 +19,6 @@ const HOVER: u32 = 0xecf3fb;
 const SELECTED: u32 = 0xdcecff;
 const ACCENT: u32 = 0x005fb8;
 const ROW_HEIGHT: f32 = 29.;
-#[derive(Clone, Copy)]
-pub(crate) enum FileKind {
-    #[cfg(target_os = "macos")]
-    Pdf,
-    Model,
-}
-
-impl FileKind {
-    fn title(self) -> &'static str {
-        match self {
-            #[cfg(target_os = "macos")]
-            Self::Pdf => "PDFを開く",
-            Self::Model => "モデルを選択",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            #[cfg(target_os = "macos")]
-            Self::Pdf => "PDF (*.pdf)",
-            Self::Model => "GGUF モデル (*.gguf)",
-        }
-    }
-
-    fn extension(self) -> &'static str {
-        match self {
-            #[cfg(target_os = "macos")]
-            Self::Pdf => "pdf",
-            Self::Model => "gguf",
-        }
-    }
-}
-
 pub(crate) struct PickerAssets;
 
 impl AssetSource for PickerAssets {

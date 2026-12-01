@@ -12,10 +12,13 @@ use comments::{CommentPanes, CommentSide};
 use pdf_reader::{PagePosition, PdfRect, Phase, Reader, View};
 
 use crate::{
-    file_picker::{FileKind, FilePicker, PickerAssets, PickerEvent},
+    file_dialog::FileKind,
     input::TextInput,
     paper::{Paper, Zoom},
 };
+
+#[cfg(windows)]
+use crate::file_picker::{FilePicker, PickerAssets, PickerEvent};
 
 #[cfg(all(windows, feature = "bench-support"))]
 pub mod benchmark;
@@ -84,6 +87,7 @@ enum Command {
 
 enum Dialog {
     Info(&'static str, String),
+    #[cfg(windows)]
     FilePicker(Entity<FilePicker>),
     Password,
     TextSize,
@@ -119,7 +123,7 @@ pub struct Viewer {
     menu: Option<Menu>,
     paper_menu_position: Point<Pixels>,
     dialog: Option<Dialog>,
-    pdf_dialog_open: bool,
+    file_dialog_open: bool,
     languages: Vec<(String, String)>,
     language_choice: String,
     cpu_last: Option<(u64, u64)>,
@@ -165,7 +169,7 @@ impl Viewer {
             menu: None,
             paper_menu_position: point(px(0.), px(0.)),
             dialog: None,
-            pdf_dialog_open: false,
+            file_dialog_open: false,
             languages: pdf_reader::ocr_languages()
                 .lines()
                 .filter_map(|row| row.split_once('\t'))
@@ -328,41 +332,49 @@ impl Viewer {
         }
     }
 
-    #[cfg(windows)]
-    fn pick_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_file(&mut self, kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_some() {
             return;
         }
-        let receive = match crate::open_pdf_dialog::open(window) {
+        #[cfg(windows)]
+        if let FileKind::Model = kind {
+            self.pick_model(window, cx);
+            return;
+        }
+        #[cfg(windows)]
+        let dialog = crate::open_pdf_dialog::open(window);
+        #[cfg(target_os = "macos")]
+        let dialog = crate::file_dialog::macos::open(window, kind);
+        let receive = match dialog {
             Ok(receive) => receive,
             Err(error) => {
-                self.open_info("PDFを開けませんでした", error);
+                self.open_info(kind.title(), error);
                 return;
             }
         };
-        self.pdf_dialog_open = true;
+        self.file_dialog_open = true;
         cx.spawn_in(window, async move |this, cx| {
             let selected = receive
                 .recv()
                 .await
                 .unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update_in(cx, |viewer, window, cx| {
-                viewer.pdf_dialog_open = false;
+                viewer.file_dialog_open = false;
                 match selected {
-                    Ok(Some(path))
-                        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) =>
-                    {
-                        if matches!(viewer.dialog.take(), Some(Dialog::Password)) {
-                            viewer.password.update(cx, |input, cx| input.set("", cx));
+                    Ok(Some(path)) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(kind.extension())) => {
+                        match kind {
+                            FileKind::Pdf => {
+                                if matches!(viewer.dialog.take(), Some(Dialog::Password)) {
+                                    viewer.password.update(cx, |input, cx| input.set("", cx));
+                                }
+                                viewer.open(path, window, cx);
+                            }
+                            FileKind::Model => viewer.reader.select_model(path),
                         }
-                        viewer.open(path, window, cx);
                     }
-                    Ok(Some(_)) => viewer.open_info(
-                        "PDFを開けませんでした",
-                        "PDF ファイル (*.pdf) を指定してください。",
-                    ),
+                    Ok(Some(_)) => viewer.open_info(kind.title(), format!("{} を選択してください。", kind.label())),
                     Ok(None) => {}
-                    Err(error) => viewer.open_info("PDFを開けませんでした", error),
+                    Err(error) => viewer.open_info(kind.title(), error),
                 }
                 cx.notify();
             });
@@ -370,13 +382,9 @@ impl Viewer {
         .detach();
     }
 
-    #[cfg(target_os = "macos")]
-    fn pick_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_file(FileKind::Pdf, window, cx);
-    }
-
-    fn pick_file(&mut self, kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
-        let picker = cx.new(|cx| FilePicker::new(kind, window, cx));
+    #[cfg(windows)]
+    fn pick_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| FilePicker::new(FileKind::Model, window, cx));
         cx.subscribe_in(&picker, window, move |viewer, picker, event, window, cx| {
             if !matches!(&viewer.dialog, Some(Dialog::FilePicker(active)) if active == picker) {
                 return;
@@ -384,11 +392,7 @@ impl Viewer {
             viewer.dialog = None;
             viewer.paper_focus.focus(window, cx);
             if let PickerEvent::Open(path) = event {
-                match kind {
-                    #[cfg(target_os = "macos")]
-                    FileKind::Pdf => viewer.open(path.clone(), window, cx),
-                    FileKind::Model => viewer.reader.select_model(path.clone()),
-                }
+                viewer.reader.select_model(path.clone());
             }
             cx.notify();
         })
@@ -485,12 +489,12 @@ impl Viewer {
     }
 
     fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pdf_dialog_open {
+        if self.file_dialog_open {
             return;
         }
         self.menu = None;
         match command {
-            Command::Open => self.pick_pdf(window, cx),
+            Command::Open => self.pick_file(FileKind::Pdf, window, cx),
             Command::ShowRecent => self.menu = Some(Menu::Recent),
             Command::Recent(path) => self.open(path, window, cx),
             Command::Close => {
@@ -610,7 +614,11 @@ impl Viewer {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pdf_dialog_open || matches!(self.dialog, Some(Dialog::FilePicker(_))) {
+        if self.file_dialog_open {
+            return;
+        }
+        #[cfg(windows)]
+        if matches!(self.dialog, Some(Dialog::FilePicker(_))) {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -1360,6 +1368,7 @@ impl Viewer {
 
     fn dialog_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (title, body, editor, close) = match self.dialog.as_ref()? {
+            #[cfg(windows)]
             Dialog::FilePicker(picker) => return Some(Self::modal(picker.clone())),
             Dialog::Info(title, body) => (*title, body.clone(), None, "閉じる"),
             Dialog::Password => (
@@ -1637,7 +1646,7 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::end_drag))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::end_drag))
             .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
-                if !v.pdf_dialog_open && v.dialog.is_none()
+                if !v.file_dialog_open && v.dialog.is_none()
                     && let Some(path) = paths.paths().iter().find(|path| {
                         path.extension()
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
@@ -1741,7 +1750,9 @@ pub fn run(
     };
     #[cfg(target_os = "macos")]
     let platform = gpui_macos::MacPlatform::new(false);
-    let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(PickerAssets);
+    let app = Application::with_platform(std::rc::Rc::new(platform));
+    #[cfg(windows)]
+    let app = app.with_assets(PickerAssets);
     #[cfg(target_os = "macos")]
     let finder_files = {
         let (send, receive) = async_channel::unbounded();

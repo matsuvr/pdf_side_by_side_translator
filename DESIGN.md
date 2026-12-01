@@ -7,7 +7,7 @@ PDFを開く、原文を読む、ページをめくる。この操作に現在�
 | 担当 | 実装 |
 | --- | --- |
 | ウィンドウと本文表示 | 両OSともRustの `apps/viewer` を使う。GPUIで原文と訳文を表示し、選択とコピーに対応する |
-| ファイル選択 | MacではPDFとモデル、WindowsではモデルをGPUIで選ぶ。WindowsのPDF選択にはOS標準の「開く」ダイアログを使う |
+| ファイル選択 | PDFは両OSで標準の「開く」ダイアログから選ぶ。モデルはMacでは同じ標準ダイアログ、WindowsではGPUIで選ぶ |
 | PDFと閲覧セッション | Rustの `crates/reader`。hayroによる描画、グリフの読順整理、検索、OCRの呼び出し、ページ要求の世代管理、翻訳キャッシュ |
 | OCR | Rustがページ画像の処理、同梱モデルの読み込み、言語の選択、子プロセスとの通信を担当する。TesseractとCLD2をC ABIで呼び出す |
 | Windowsの推論 | Rustの `crates/plamo`。同梱モデルを検証し、公式GGUFのQ4_K・Q6_Kを保持してメモリ内でCPU向けに再配置する |

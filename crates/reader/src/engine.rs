@@ -4,15 +4,46 @@ use std::{fs::File, io::Read};
 
 pub const MODEL: &str = "plamo-3-translate-0.8b-Q4_K_M.gguf";
 
+#[cfg(target_os = "macos")]
+fn original_bundle_path(bundle: &Path) -> Option<PathBuf> {
+    use core_foundation::{
+        base::TCFType,
+        error::CFErrorRef,
+        url::{CFURL, CFURLRef},
+    };
+
+    // This read-only Security SPI has no public SDK header. Resolve it at runtime
+    // so an unavailable symbol cannot prevent the viewer from starting.
+    type OriginalPath = unsafe extern "C" fn(CFURLRef, *mut CFErrorRef) -> CFURLRef;
+    let url = CFURL::from_path(bundle, true)?;
+    unsafe {
+        let security =
+            libloading::Library::new("/System/Library/Frameworks/Security.framework/Security")
+                .ok()?;
+        let original = security
+            .get::<OriginalPath>(b"SecTranslocateCreateOriginalPathForURL\0")
+            .ok()?;
+        let result = original(url.as_concrete_TypeRef(), std::ptr::null_mut());
+        if result.is_null() {
+            return None;
+        }
+        CFURL::wrap_under_create_rule(result).to_path()
+    }
+}
+
 pub fn app_directory() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let directory = exe.parent().ok_or("アプリの場所を確認できません。")?;
     #[cfg(target_os = "macos")]
-    let directory = directory
+    if let Some(bundle) = directory
         .ancestors()
         .find(|p| p.extension().is_some_and(|ext| ext == "app"))
-        .and_then(Path::parent)
-        .unwrap_or(directory);
+    {
+        let original = original_bundle_path(bundle);
+        if let Some(parent) = original.as_deref().unwrap_or(bundle).parent() {
+            return Ok(parent.to_path_buf());
+        }
+    }
     Ok(directory.to_path_buf())
 }
 

@@ -103,3 +103,5 @@ open -a "$PWD/build/native/macos-arm64/Offline PDF Translator.app" "$PWD/tests/f
 右矢印キーで2ページ目へ進むと、実験に使う12個のサンプルの訳が表示されます。訳文をクリックし、⌘Aで選択、⌘Cでコピーできます。スキャンPDFは⌘Oで `tests/fixtures/P15-scanned-text.pdf` を開き、OCRで読み取った本文の訳を確認します。
 
 モデル不要の回帰テストには `cargo test --locked --release -p pdf-reader` を使います。ビルド、fixture生成、署名、ZIP作成はすべて開発マシンで行います。
+
+Mac版の公開・差し替え前には、公開予定のZIPを新しいフォルダーに展開し、そこにあるアプリをFinderから起動します。ダウンロード時の隔離属性を保ち、App Translocationで起動したことを実行中のプロセスのパスで確認します。「PDFを開く」でmacOS標準の選択画面からPDFを選び、同梱GGUFの手動指定なしで現在のページと次のページに日本語訳が表示されることを確認します。公開後はZIPを再取得し、確認済みのZIPとSHA-256を照合します。

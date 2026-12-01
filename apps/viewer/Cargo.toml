@@ -22,13 +22,13 @@ profiling.workspace = true
 serde_json = { version = "1", optional = true }
 tracy-client = { version = "=0.18.5", optional = true, features = ["ondemand", "only-localhost", "only-ipv4"] }
 async-channel = "2"
+raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false }
 unicode-segmentation = "1"
 gpui = { git = "https://github.com/zed-industries/zed.git", branch = "main", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 gpui_windows = { git = "https://github.com/zed-industries/zed.git", branch = "main", default-features = false }
-raw-window-handle = "0.6"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Shell_Common",
 ] }
@@ -41,6 +41,10 @@ windows-sys = { version = "0.61.2", features = [
 gpui_macos = { git = "https://github.com/zed-industries/zed.git", branch = "main", default-features = false, features = ["font-kit"] }
 libc = "0.2"
 mach2 = "0.6"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSSavePanel", "NSView", "NSWindow", "block2", "objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSUserDefaults", "NSValue", "NSObject"] }
 url = "2"
 

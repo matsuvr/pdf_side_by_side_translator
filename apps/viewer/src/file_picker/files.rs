@@ -4,11 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(windows)]
 #[path = "files/windows.rs"]
-mod platform;
-#[cfg(target_os = "macos")]
-#[path = "files/macos.rs"]
 mod platform;
 pub(super) use platform::places;
 pub(super) const COMPUTER: &str = if cfg!(windows) { "PC" } else { "Mac" };

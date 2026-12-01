@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(any(windows, target_os = "macos"))]
+mod file_dialog;
+#[cfg(windows)]
 mod file_picker;
 #[cfg(any(windows, target_os = "macos"))]
 mod input;
