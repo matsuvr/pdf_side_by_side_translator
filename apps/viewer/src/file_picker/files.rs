@@ -39,14 +39,10 @@ pub(super) fn read_target(path: &Path, allow_file: bool, kind: FileKind) -> io::
     if path.as_os_str().is_empty() {
         return platform::drives().map(Target::Folder);
     }
-    let accepts = |path: &Path| {
-        path.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(kind.extension()))
-    };
     if allow_file {
         let metadata = fs::metadata(path)?;
         if metadata.is_file() {
-            return if accepts(path) {
+            return if kind.accepts(path) {
                 Ok(Target::File)
             } else {
                 Err(io::Error::other(format!(
@@ -62,7 +58,7 @@ pub(super) fn read_target(path: &Path, allow_file: bool, kind: FileKind) -> io::
             let path = entry.path();
             let file_type = entry.file_type().ok()?;
             let folder = file_type.is_dir() || (file_type.is_symlink() && path.is_dir());
-            if !folder && !accepts(&path) {
+            if !folder && !kind.accepts(&path) {
                 return None;
             }
             let metadata = entry.metadata().ok();

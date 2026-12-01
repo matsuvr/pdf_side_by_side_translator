@@ -19,6 +19,11 @@ impl FileKind {
         }
     }
 
+    pub(crate) fn accepts(self, path: &std::path::Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension()))
+    }
+
     pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Pdf => "pdf",

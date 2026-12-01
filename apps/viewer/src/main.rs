@@ -18,6 +18,13 @@ fn configure_defaults() {
         NSArgumentDomain, NSDictionary, NSMutableDictionary, NSNumber, NSString, NSUserDefaults,
         ns_string,
     };
+    // AppKit's open panel records its last directory and window geometry in the
+    // app's defaults. Make CFPreferences read-only before AppKit starts.
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn _CFPrefsSetReadOnly(flag: u8);
+    }
+    unsafe { _CFPrefsSetReadOnly(1) };
     let defaults = NSUserDefaults::standardUserDefaults();
     let off = NSNumber::numberWithBool(false);
     let flags = NSDictionary::<NSString>::from_slices(

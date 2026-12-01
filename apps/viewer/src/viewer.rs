@@ -361,18 +361,19 @@ impl Viewer {
             let _ = this.update_in(cx, |viewer, window, cx| {
                 viewer.file_dialog_open = false;
                 match selected {
-                    Ok(Some(path)) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(kind.extension())) => {
-                        match kind {
-                            FileKind::Pdf => {
-                                if matches!(viewer.dialog.take(), Some(Dialog::Password)) {
-                                    viewer.password.update(cx, |input, cx| input.set("", cx));
-                                }
-                                viewer.open(path, window, cx);
+                    Ok(Some(path)) if kind.accepts(&path) => match kind {
+                        FileKind::Pdf => {
+                            if matches!(viewer.dialog.take(), Some(Dialog::Password)) {
+                                viewer.password.update(cx, |input, cx| input.set("", cx));
                             }
-                            FileKind::Model => viewer.reader.select_model(path),
+                            viewer.open(path, window, cx);
                         }
-                    }
-                    Ok(Some(_)) => viewer.open_info(kind.title(), format!("{} を選択してください。", kind.label())),
+                        FileKind::Model => viewer.reader.select_model(path),
+                    },
+                    Ok(Some(_)) => viewer.open_info(
+                        kind.title(),
+                        format!("{} を選択してください。", kind.label()),
+                    ),
                     Ok(None) => {}
                     Err(error) => viewer.open_info(kind.title(), error),
                 }
