@@ -1,5 +1,5 @@
 use crate::{
-    document::{Document, OpenError, PageLayout, PdfRect, SOURCE_LIMIT},
+    document::{Document, OpenError, PageLayout, PdfComment, PdfRect, SOURCE_LIMIT},
     engine::Translator,
     ocr::{self, OcrError},
 };
@@ -59,6 +59,7 @@ pub struct View {
     pub phase: Phase,
     pub source: Arc<str>,
     pub translation: Arc<str>,
+    pub comments: Arc<[CommentView]>,
     pub message: Arc<str>,
     pub ocr_language: Arc<str>,
     pub ocr_candidates: Arc<str>,
@@ -70,6 +71,24 @@ pub struct View {
     pub tile_id: u64,
     pub tile_png: Arc<[u8]>,
     pub tile_rect: PdfRect,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommentView {
+    pub original: PdfComment,
+    pub translation: Arc<str>,
+    pub phase: Phase,
+}
+
+impl CommentView {
+    pub fn translated_label(&self) -> &str {
+        match self.phase {
+            Phase::Ready | Phase::Error => &self.translation,
+            Phase::Paused => "自動翻訳オフ",
+            Phase::Translating => "翻訳中…",
+            _ => "翻訳待ち",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -253,10 +272,40 @@ impl State {
         (self.view.phase == Phase::Translating).then(|| ToTranslate {
             id,
             page: self.view.page,
+            comment: None,
             source: self.view.source.clone(),
             easy: self.easy,
             model: self.model.clone(),
         })
+    }
+
+    fn comment_tasks(&mut self, id: u64, keep_ready: bool) -> Vec<ToTranslate> {
+        let mut tasks = Vec::new();
+        for (index, comment) in Arc::make_mut(&mut self.view.comments)
+            .iter_mut()
+            .enumerate()
+        {
+            if keep_ready && comment.phase == Phase::Ready {
+                continue;
+            }
+            comment.translation = Arc::default();
+            comment.phase = if self.automatic {
+                Phase::Loading
+            } else {
+                Phase::Paused
+            };
+            if self.automatic {
+                tasks.push(ToTranslate {
+                    id,
+                    page: self.view.page,
+                    comment: Some(index),
+                    source: comment.original.source.clone(),
+                    easy: self.easy,
+                    model: self.model.clone(),
+                });
+            }
+        }
+        tasks
     }
 }
 
@@ -473,7 +522,7 @@ enum Action {
         backwards: bool,
         match_case: bool,
     },
-    Translate(ToTranslate),
+    Translate(Vec<ToTranslate>),
 }
 
 struct Request {
@@ -484,6 +533,7 @@ struct Request {
 struct ToTranslate {
     id: u64,
     page: u32,
+    comment: Option<usize>,
     source: Arc<str>,
     easy: bool,
     model: Option<PathBuf>,
@@ -671,40 +721,51 @@ impl Reader {
         let same_style = state.easy == easy;
         state.automatic = automatic;
         state.easy = easy;
-        if same_style && state.view.phase == Phase::Ready {
+        if same_style
+            && state.view.phase == Phase::Ready
+            && state.view.comments.iter().all(|c| c.phase == Phase::Ready)
+        {
             return;
         }
-        self.refresh_translation(state);
+        self.refresh_translation(state, same_style);
     }
     pub fn select_model(&self, path: PathBuf) {
         let mut state = self.shared.state.lock().unwrap();
-        if state.model.as_ref() == Some(&path) && state.view.phase != Phase::Error {
+        if state.model.as_ref() == Some(&path)
+            && state.view.phase != Phase::Error
+            && !state.view.comments.iter().any(|c| c.phase == Phase::Error)
+        {
             return;
         }
         state.model = Some(path);
         state.diagnostics.model_error.clear();
-        self.refresh_translation(state);
+        self.refresh_translation(state, false);
     }
-    fn refresh_translation(&self, mut state: std::sync::MutexGuard<'_, State>) {
-        if state.view.ocr_pending_language
-            || state.view.source.is_empty()
-            || !matches!(
-                state.view.phase,
-                Phase::Translating | Phase::Ready | Phase::Paused | Phase::Error
-            )
-        {
+    fn refresh_translation(&self, mut state: std::sync::MutexGuard<'_, State>, keep_ready: bool) {
+        // A page still being read will schedule its tasks with the latest settings.
+        if matches!(state.view.phase, Phase::Loading | Phase::ReadingImage) {
+            return;
+        }
+        let translate_body = !state.view.ocr_pending_language
+            && !state.view.source.is_empty()
+            && !(keep_ready && state.view.phase == Phase::Ready);
+        if !translate_body && state.view.comments.is_empty() {
             return;
         }
         let id = state.view.revision + 1;
         self.shared.generation.store(id, Ordering::Release);
         state.changed();
-        if state.view.phase == Phase::Error {
+        if translate_body && state.view.phase == Phase::Error {
             state.view.message = Arc::default();
         }
-        let task = state.translation_task(id);
+        let mut tasks = Vec::new();
+        if translate_body {
+            tasks.extend(state.translation_task(id));
+        }
+        tasks.extend(state.comment_tasks(id, keep_ready));
         drop(state);
-        if let Some(task) = task {
-            self.send(id, Action::Translate(task));
+        if !tasks.is_empty() {
+            self.send(id, Action::Translate(tasks));
         }
     }
 
@@ -759,7 +820,7 @@ impl Reader {
         let state = self.shared.state.lock().unwrap();
         let d = &state.diagnostics;
         let mut out = format!(
-            "Offline PDF Translator 0.4.1\n\
+            "Offline PDF Translator 0.4.2\n\
              Platform: {platform}\n\
              Engine: Rust / PLaMo 3 Translate 0.8B\n\
              Supported metadata: plamo3 / tokenizer plamo3 / PFML3 profile\n\
@@ -996,6 +1057,7 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
         if !matches!(action, Action::Find { .. } | Action::RenderTile(_)) && !shared.active(id) {
             continue;
         }
+        let mut has_page_comments = false;
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                 let page = match action {
@@ -1059,8 +1121,10 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                         recent.clear();
                         return Ok(());
                     }
-                    Action::Translate(task) => {
-                        tasks.send(task).map_err(|_| "翻訳処理が停止しました。")?;
+                    Action::Translate(jobs) => {
+                        for job in jobs {
+                            tasks.send(job).map_err(|_| "翻訳処理が停止しました。")?;
+                        }
                         return Ok(());
                     }
                     Action::Page(page) => page,
@@ -1189,6 +1253,20 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                 if !shared.active(id) {
                     return Ok(());
                 }
+                let comments = doc.comments((page - 1) as usize)?;
+                has_page_comments = !comments.is_empty();
+                if has_page_comments {
+                    shared.update(id, |v| {
+                        v.comments = comments
+                            .into_iter()
+                            .map(|original| CommentView {
+                                original,
+                                translation: Arc::default(),
+                                phase: Phase::Loading,
+                            })
+                            .collect()
+                    });
+                }
                 let mut ocr = shared.state.lock().unwrap().ocr.clone();
                 if !ocr.enabled {
                     ocr.language = Arc::default();
@@ -1241,6 +1319,21 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
             Ok(Err(e)) => shared.fail(id, e),
             Err(_) => shared.fail(id, "このページを処理できません。".into()),
             _ => {}
+        }
+        // The page's embedded comments can be translated even if body extraction or OCR failed.
+        if has_page_comments {
+            let mut state = shared.state.lock().unwrap();
+            if shared.active(id) {
+                for task in state.comment_tasks(id, false) {
+                    let index = task.comment.unwrap();
+                    if tasks.send(task).is_err() {
+                        let row = &mut Arc::make_mut(&mut state.view.comments)[index];
+                        row.phase = Phase::Error;
+                        row.translation = "翻訳処理が停止しました。".into();
+                    }
+                }
+                state.changed();
+            }
         }
     }
 }
@@ -1404,10 +1497,12 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
     profiling::register_thread!("translation");
     let mut model: Option<Translator> = None;
     let mut loaded_path: Option<PathBuf> = None;
+    let mut load_failure: Option<(u64, String)> = None;
     let mut cache = Cache::new();
     for ToTranslate {
         id,
         page,
+        comment,
         source,
         easy,
         model: selected,
@@ -1416,11 +1511,25 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
         if !shared.active(id) {
             continue;
         }
+        if let Some(index) = comment {
+            shared.update(id, |v| {
+                Arc::make_mut(&mut v.comments)[index].phase = Phase::Translating
+            });
+        }
         profiling::scope!("Reader::translate page");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<Arc<str>, TranslateFailure> {
                 let selected = selected.as_ref().unwrap_or(&path);
                 if model.is_none() || loaded_path.as_ref() != Some(selected) {
+                    if let Some((_, reason)) = load_failure
+                        .as_ref()
+                        .filter(|(generation, _)| *generation == id)
+                    {
+                        return Err(TranslateFailure {
+                            partial: String::new(),
+                            reason: reason.clone(),
+                        });
+                    }
                     let load_start = Instant::now();
                     match Translator::open(selected) {
                         Ok(opened) => {
@@ -1444,6 +1553,7 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
                             loaded_path = Some(selected.clone());
                         }
                         Err(e) => {
+                            load_failure = Some((id, e.clone()));
                             let elapsed = load_start.elapsed().as_secs_f64();
                             {
                                 let mut state = shared.state.lock().unwrap();
@@ -1490,7 +1600,9 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
                         }) {
                             profiling::scope!("Reader::publish translation");
                             last_publish = Some(now);
-                            shared.update(id, |v| v.translation = partial.into());
+                            if comment.is_none() {
+                                shared.update(id, |v| v.translation = partial.into());
+                            }
                         }
                     },
                 )?;
@@ -1514,20 +1626,44 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
                 Ok(value)
             },
         ));
+        let result = result.unwrap_or_else(|_| {
+            model = None;
+            loaded_path = None;
+            Err(TranslateFailure {
+                partial: String::new(),
+                reason: "翻訳処理を続行できません。".into(),
+            })
+        });
+        if let Some(index) = comment {
+            shared.update(id, |v| {
+                let row = &mut Arc::make_mut(&mut v.comments)[index];
+                match result {
+                    Ok(text) => {
+                        row.phase = Phase::Ready;
+                        row.translation = text;
+                    }
+                    Err(failure) => {
+                        row.phase = Phase::Error;
+                        row.translation = format!(
+                            "{}［コメントの翻訳未完了：{}］",
+                            failure.partial,
+                            finish_reason_label(&failure.reason)
+                        )
+                        .into();
+                    }
+                }
+            });
+            continue;
+        }
         match result {
-            Ok(Ok(text)) => shared.update(id, |v| {
+            Ok(text) => shared.update(id, |v| {
                 v.translation = text;
                 v.phase = Phase::Ready;
             }),
-            Ok(Err(failure)) => {
+            Err(failure) => {
                 if failure.reason != "cancelled" {
                     shared.fail_with_partial(id, failure.partial, failure.reason);
                 }
-            }
-            Err(_) => {
-                model = None;
-                loaded_path = None;
-                shared.fail_with_partial(id, String::new(), "翻訳処理を続行できません。".into());
             }
         }
     }

@@ -9,6 +9,11 @@ typedef struct ReaderRectList ReaderRectList;
 typedef struct ReaderBytes { const uint8_t *data; size_t len; } ReaderBytes;
 typedef struct ReaderRect { double x, y, width, height; } ReaderRect;
 typedef struct ReaderRects { const ReaderRect *data; size_t len; } ReaderRects;
+typedef struct ReaderComment {
+    ReaderBytes source, translated_label;
+    ReaderRects rects;
+    uint32_t phase;
+} ReaderComment;
 typedef struct ReaderView {
     uint64_t revision, image_id, tile_id, search_hit_id;
     uint32_t page, count, phase;
@@ -51,6 +56,8 @@ ReaderString *reader_selection_text(Reader *, size_t start, size_t end, ReaderBy
 void reader_save_position(Reader *, uint32_t page, double pdf_x, double pdf_y, uint32_t has_pdf, double text_offset, uint32_t has_text);
 uint32_t reader_get_position(Reader *, uint32_t page, double *pdf_x, double *pdf_y, uint32_t *has_pdf, double *text_offset, uint32_t *has_text);
 ReaderSnapshot *reader_poll(Reader *, uint64_t after_revision, uint64_t drawn_image, uint64_t drawn_tile, ReaderView *out);
+/* Zero-based index. Strings and rectangles are borrowed until the snapshot is freed. */
+uint32_t reader_snapshot_comment(const ReaderSnapshot *, size_t index, ReaderComment *out);
 void reader_snapshot_free(ReaderSnapshot *);
 enum ReaderPhase { ReaderIdle, ReaderLoading, ReaderReadingImage, ReaderTranslating,
                    ReaderReady, ReaderEmpty, ReaderError, ReaderPassword, ReaderPaused };

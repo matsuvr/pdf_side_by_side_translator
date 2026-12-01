@@ -15,6 +15,44 @@ fn open(name: &str) -> Document {
     Document::open(&fixtures().join(name), "").ok().unwrap()
 }
 #[test]
+fn comments_follow_the_cropped_rotated_page_and_keep_separate_anchors() {
+    let doc = open("P16-comments.pdf");
+    let rect = |x, y, width, height| crate::PdfRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    for (page, point, lines) in [
+        (
+            0,
+            rect(36., 80., 0., 0.),
+            [rect(36., 108., 215., 15.), rect(36., 128., 171., 15.)],
+        ),
+        (
+            1,
+            rect(600., 36., 0., 0.),
+            [rect(557., 36., 15., 215.), rect(537., 36., 15., 171.)],
+        ),
+    ] {
+        let comments = doc.comments(page).unwrap();
+        assert_eq!(
+            comments.iter().map(|c| &*c.source).collect::<Vec<_>>(),
+            [
+                "Check the title.",
+                "Compare both sensors.",
+                "Check the units."
+            ]
+        );
+        assert_eq!(&*comments[0].rects, &[point]);
+        assert_eq!(&*comments[1].rects, &lines);
+        assert_eq!(comments[2].rects, comments[1].rects);
+        assert!(!doc.text(page).unwrap().contains("Check the title."));
+    }
+    assert!(doc.comments(2).unwrap().is_empty());
+}
+
+#[test]
 fn pdf_reading_order() {
     for name in ["pdf-ground-truth.json", "unicode-ground-truth.json"] {
         let manifest: serde_json::Value =

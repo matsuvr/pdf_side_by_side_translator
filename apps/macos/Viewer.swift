@@ -41,6 +41,14 @@ enum ZoomMode: Int, CaseIterable {
     case manual = 2
 }
 
+struct PageComment: Identifiable, Equatable {
+    let id: Int
+    let source: String
+    let translatedLabel: String
+    let rects: [CGRect]
+    let pending: Bool
+}
+
 struct InfoSheetData: Identifiable {
     let id = UUID()
     let title: String
@@ -86,6 +94,10 @@ final class Reading: ObservableObject {
     @Published var tileImage: NSImage?
     @Published var tileRect = ReaderRect(x: 0, y: 0, width: 0, height: 0)
     @Published var searchRects: [ReaderRect] = []
+    @Published private(set) var comments: [PageComment] = []
+    @Published private(set) var selectedComment: Int?
+    @Published private(set) var commentClick: UInt64 = 0
+    private(set) var clickedTranslation = false
     @Published var source = ""
     @Published var translation = ""
     @Published var displayedBody = ""
@@ -116,6 +128,15 @@ final class Reading: ObservableObject {
     var onRestorePdfPosition: ((UInt32) -> Void)?
     var onRestoreTextPosition: ((UInt32) -> Void)?
     var onScrollToSearchHit: (() -> Void)?
+    var onRevealComment: ((CGRect) -> Void)?
+
+    func selectComment(_ index: Int, translated: Bool) {
+        guard comments.indices.contains(index) else { return }
+        selectedComment = index
+        clickedTranslation = translated
+        commentClick &+= 1
+        if let first = comments[index].rects.first { onRevealComment?(first) }
+    }
 
     private func savePositions() {
         onSavePdfPosition?()
@@ -187,6 +208,8 @@ final class Reading: ObservableObject {
         guard core != nil else { return }
         savePositions()
         if password.isEmpty {
+            selectedComment = nil
+            comments = []
             documentRevision &+= 1
             rotation = 0
             reader_rotation(core, 0)
@@ -213,6 +236,8 @@ final class Reading: ObservableObject {
         guard core != nil, file != nil else { return }
         savePositions()
         reader_close(core)
+        selectedComment = nil
+        comments = []
         file = nil
         title = Self.product
         showSearch = false
@@ -360,7 +385,7 @@ final class Reading: ObservableObject {
     }
 
     func diagnosticsText() -> String {
-        guard let core else { return "\(Self.product) 0.4.1\nmacOS arm64 / SwiftUI" }
+        guard let core else { return "\(Self.product) 0.4.2\nmacOS arm64 / SwiftUI" }
         var bytes = ReaderBytes()
         return takeOwnedString(reader_diagnostics(core, "macOS arm64 / SwiftUI", &bytes), bytes)
     }
@@ -430,7 +455,7 @@ final class Reading: ObservableObject {
     func showAbout() {
         infoSheet = InfoSheetData(
             title: "このアプリについて",
-            body: "\(Self.product) 0.4.1\nPDFと日本語訳を並べて読むオフラインビューアー\nBuilt with PLaMo\nアプリの新規コード: MIT License\n第三者ライブラリ・フォント・モデルの条件は「ライセンス」を参照",
+            body: "\(Self.product) 0.4.2\nPDFと日本語訳を並べて読むオフラインビューアー\nBuilt with PLaMo\nアプリの新規コード: MIT License\n第三者ライブラリ・フォント・モデルの条件は「ライセンス」を参照",
             offerCopy: false
         )
     }
@@ -528,7 +553,20 @@ final class Reading: ObservableObject {
         }
 
         if count == 0 && view.count > 0 { rememberCurrentDocument() }
-        if page != view.page { page = view.page }
+        if page != view.page {
+            selectedComment = nil
+            page = view.page
+        }
+        var rows: [PageComment] = []
+        var row = ReaderComment()
+        while reader_snapshot_comment(snapshot, rows.count, &row) != 0 {
+            let phase = ReaderPhase(rawValue: numericCast(row.phase))
+            rows.append(PageComment(id: rows.count, source: row.source.text, translatedLabel: row.translated_label.text,
+                rects: row.rects.array.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
+                pending: phase == ReaderLoading || phase == ReaderTranslating))
+        }
+        if rows != comments { comments = rows }
+        if let selectedComment, !rows.indices.contains(selectedComment) { self.selectedComment = nil }
         if count != view.count { count = view.count }
         if count == 0 { imageReading = false }
 
@@ -548,7 +586,7 @@ final class Reading: ObservableObject {
         if source != newSource { source = newSource }
         if translation != newTranslation { translation = newTranslation }
 
-        let phase = ReaderPhase(rawValue: view.phase)
+        let phase = ReaderPhase(rawValue: numericCast(view.phase))
         let message = view.message.text
 
         var bodyText = newTranslation
@@ -599,8 +637,13 @@ final class Reading: ObservableObject {
             skipNextPositionRestore = false
             if restore {
                 DispatchQueue.main.async { [weak self] in
-                    self?.onRestorePdfPosition?(targetPage)
-                    self?.onRestoreTextPosition?(targetPage)
+                    guard let self, self.page == targetPage else { return }
+                    if let index = self.selectedComment, let first = self.comments[index].rects.first {
+                        self.onRevealComment?(first)
+                    } else {
+                        self.onRestorePdfPosition?(targetPage)
+                    }
+                    self.onRestoreTextPosition?(targetPage)
                 }
             }
         }
@@ -610,7 +653,8 @@ final class Reading: ObservableObject {
             }
         }
 
-        if ![ReaderLoading, ReaderReadingImage, ReaderTranslating].contains(phase) && !pendingTile {
+        if ![ReaderLoading, ReaderReadingImage, ReaderTranslating].contains(phase)
+            && !rows.contains(where: { $0.pending }) && !pendingTile {
             timer?.invalidate()
             timer = nil
         }
@@ -737,8 +781,13 @@ final class PdfCanvasNSView: NSView, NSMenuItemValidation {
     }
 
     func scrollToFirstSearchHit() {
-        guard let first = searchRects.first, let scroll = enclosingScrollView else { return }
-        let centerPdf = CGPoint(x: first.x + first.width / 2, y: first.y + first.height / 2)
+        guard let first = searchRects.first else { return }
+        reveal(CGRect(x: first.x, y: first.y, width: first.width, height: first.height))
+    }
+
+    func reveal(_ rect: CGRect) {
+        guard let scroll = enclosingScrollView else { return }
+        let centerPdf = CGPoint(x: rect.midX, y: rect.midY)
         let centerView = pdfToView(centerPdf)
         let clip = scroll.contentView.bounds
         let maxX = max(0, bounds.width - clip.width)
@@ -803,6 +852,20 @@ final class PdfCanvasNSView: NSView, NSMenuItemValidation {
             NSColor(srgbRed: 60.0 / 255.0, green: 130.0 / 255.0, blue: 245.0 / 255.0, alpha: 0.33).setFill()
             for r in selRects {
                 NSRect(x: r.x * scale, y: r.y * scale, width: max(1, r.width * scale), height: max(1, r.height * scale)).fill()
+            }
+        }
+        if let reader, let index = reader.selectedComment, reader.comments.indices.contains(index) {
+            for rect in reader.comments[index].rects {
+                let dest = CGRect(x: rect.minX * scale, y: rect.minY * scale,
+                                  width: rect.width * scale, height: rect.height * scale)
+                if rect.size == .zero {
+                    let color = NSColor.systemOrange
+                    NSGradient(starting: color.withAlphaComponent(0.8), ending: color.withAlphaComponent(0))?
+                        .draw(in: NSBezierPath(ovalIn: dest.insetBy(dx: -22, dy: -22)), relativeCenterPosition: .zero)
+                } else {
+                    NSColor.systemOrange.withAlphaComponent(0.4).setFill()
+                    dest.insetBy(dx: -0.5, dy: -0.5).fill()
+                }
             }
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -1176,6 +1239,7 @@ private struct PdfPaperRepresentable: NSViewRepresentable {
 
         reader.onRestorePdfPosition = { [weak coord] page in coord?.restorePdfPosition(page: page) }
         reader.onScrollToSearchHit = { [weak canvas] in canvas?.scrollToFirstSearchHit() }
+        reader.onRevealComment = { [weak canvas] rect in canvas?.reveal(rect) }
         reader.onSavePdfPosition = { [weak coord] in coord?.savePdfPosition() }
         return scroll
     }
@@ -1271,6 +1335,52 @@ private struct SelectableText: NSViewRepresentable {
 
 // MARK: - Original Paper Pane
 
+private struct WithPageComments<Content: View>: View {
+    @ObservedObject var reader: Reading
+    let translated: Bool
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                content().frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !reader.comments.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(translated ? "コメントの訳" : "原文コメント")
+                            .font(.headline).padding(8)
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 0) {
+                                    ForEach(reader.comments) { row in
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("#\(row.id + 1)").font(.caption).foregroundStyle(.secondary)
+                                            Text(translated ? row.translatedLabel : row.source)
+                                                .font(.system(size: reader.translationFontPoints)).textSelection(.enabled)
+                                        }
+                                        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(reader.selectedComment == row.id ? Color.orange.opacity(0.23) : Color.clear)
+                                        .contentShape(Rectangle())
+                                        .simultaneousGesture(TapGesture().onEnded { reader.selectComment(row.id, translated: translated) })
+                                        .accessibilityAction { reader.selectComment(row.id, translated: translated) }
+                                        .id(row.id)
+                                        Divider()
+                                    }
+                                }
+                            }
+                            .onChange(of: reader.commentClick) { _, _ in
+                                if reader.clickedTranslation != translated, let index = reader.selectedComment {
+                                    proxy.scrollTo(index)
+                                }
+                            }
+                        }
+                    }.frame(width: min(280, geometry.size.width * 0.34))
+                }
+            }
+        }
+    }
+}
+
 private struct OriginalPaper: View {
     @ObservedObject var reader: Reading
     @State private var entry = ""
@@ -1330,8 +1440,9 @@ private struct OriginalPaper: View {
                     }.disabled(reader.image == nil)
                 }.padding(.horizontal, 10).frame(height: 38)
             }.frame(height: 38)
-            PdfPaperRepresentable(reader: reader)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            WithPageComments(reader: reader, translated: false) {
+                PdfPaperRepresentable(reader: reader)
+            }
         }
         .onChange(of: reader.actualScale, initial: true) { _, _ in if !editingZoom { showPercent() } }
         .onChange(of: reader.imageID) { _, _ in if !editingZoom { showPercent() } }
@@ -1481,12 +1592,14 @@ struct Viewer: View {
                     if reader.count == 0 {
                         welcomePane
                     } else {
-                        SelectableText(
-                            reader: reader,
-                            text: reader.displayedBody,
-                            fontPoints: reader.translationFontPoints,
-                            customSize: reader.customFontSize
-                        )
+                        WithPageComments(reader: reader, translated: true) {
+                            SelectableText(
+                                reader: reader,
+                                text: reader.displayedBody,
+                                fontPoints: reader.translationFontPoints,
+                                customSize: reader.customFontSize
+                            )
+                        }
                     }
                 }.frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }

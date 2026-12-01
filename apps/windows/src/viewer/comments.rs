@@ -1,0 +1,320 @@
+use super::*;
+use pdf_reader::CommentView;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum CommentSide {
+    Original,
+    Translated,
+}
+
+impl CommentSide {
+    fn label(self, row: &CommentView) -> &str {
+        match self {
+            Self::Original => &row.original.source,
+            Self::Translated => row.translated_label(),
+        }
+    }
+}
+
+struct Selected {
+    index: usize,
+    side: CommentSide,
+    layout: TextLayout,
+    start: usize,
+    end: usize,
+}
+
+impl Selected {
+    fn range(&self) -> Range<usize> {
+        self.start.min(self.end)..self.start.max(self.end)
+    }
+}
+
+pub(super) struct CommentPanes {
+    focus: [FocusHandle; 2],
+    scroll: [ScrollHandle; 2],
+    selected: Option<Selected>,
+    pub(super) dragging: bool,
+}
+
+impl CommentPanes {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            scroll: Default::default(),
+            selected: None,
+            dragging: false,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.selected = None;
+        self.dragging = false;
+        self.scroll = Default::default();
+    }
+
+    pub(super) fn focused(&self, window: &Window) -> bool {
+        self.focus.iter().any(|f| f.is_focused(window))
+    }
+
+    pub(super) fn anchors(&self, view: &View) -> Arc<[PdfRect]> {
+        self.selected
+            .as_ref()
+            .and_then(|s| view.comments.get(s.index))
+            .map(|c| c.original.rects.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn copy(&self, view: &View) -> String {
+        let Some(s) = &self.selected else {
+            return String::new();
+        };
+        let text = s.side.label(&view.comments[s.index]);
+        if s.start == s.end {
+            text
+        } else {
+            text.get(s.range()).unwrap_or_default()
+        }
+        .to_owned()
+    }
+
+    pub(super) fn select_all(&mut self, view: &View) {
+        if let Some(s) = &mut self.selected {
+            s.start = 0;
+            s.end = s.side.label(&view.comments[s.index]).len();
+        }
+    }
+
+    pub(super) fn drag(&mut self, position: Point<Pixels>) -> bool {
+        if self.dragging
+            && let Some(s) = &mut self.selected
+        {
+            s.end = s.layout.index_for_position(position).unwrap_or_else(|i| i);
+            return true;
+        }
+        false
+    }
+}
+
+impl Viewer {
+    pub(super) fn comment_pane(&mut self, side: CommentSide, cx: &mut Context<Self>) -> AnyElement {
+        let (title, id) = match side {
+            CommentSide::Original => ("原文コメント", "original-comments"),
+            CommentSide::Translated => ("コメントの訳", "translated-comments"),
+        };
+        let mut list = div()
+            .id(id)
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .track_scroll(&self.comments.scroll[side as usize])
+            .track_focus(&self.comments.focus[side as usize]);
+        for (index, row) in self.view.comments.iter().enumerate() {
+            let original = row.original.source.clone();
+            let active = self.comments.selected.as_mut().filter(|s| s.index == index);
+            let selected = active.is_some();
+            let label = side.label(row);
+            let active_text = active.filter(|s| s.side == side);
+            let highlight = active_text
+                .as_ref()
+                .map(|s| s.range())
+                .filter(|r| !r.is_empty() && label.get(r.clone()).is_some())
+                .map(|r| {
+                    (
+                        r,
+                        HighlightStyle {
+                            background_color: Some(rgb(0xafd8ff).into()),
+                            ..Default::default()
+                        },
+                    )
+                });
+            let text = StyledText::new(label.to_owned()).with_highlights(highlight);
+            let layout = text.layout().clone();
+            if let Some(s) = active_text {
+                s.layout = layout.clone();
+            }
+            list = list.child(
+                div()
+                    .id((id, index))
+                    .px(px(9.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .cursor_pointer()
+                    .bg(rgb(if selected { 0xffedc2 } else { 0xfafafa }))
+                    .hover(|d| d.bg(rgb(if selected { 0xffedc2 } else { 0xf2f2f2 })))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(format!("#{}", index + 1)),
+                    )
+                    .child(text)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, window, cx| {
+                            // Page navigation may have arrived since this row was painted.
+                            let Some(row) = v
+                                .view
+                                .comments
+                                .get(index)
+                                .filter(|r| Arc::ptr_eq(&r.original.source, &original))
+                            else {
+                                return;
+                            };
+                            let offset =
+                                layout.index_for_position(e.position).unwrap_or_else(|i| i);
+                            v.comments.selected = Some(Selected {
+                                index,
+                                side,
+                                layout: layout.clone(),
+                                start: offset,
+                                end: offset,
+                            });
+                            v.comments.dragging = true;
+                            v.comments.focus[side as usize].focus(window, cx);
+                            v.comments.scroll[1 - side as usize].scroll_to_item(index);
+                            if let Some(&anchor) = row.original.rects.first() {
+                                v.paper.reveal(anchor);
+                                v.paper.request_frame(window);
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        div()
+            .w(relative(0.34))
+            .max_w(px(280.))
+            .flex_shrink_0()
+            .min_w(px(0.))
+            .border_l_1()
+            .border_color(rgb(BORDER))
+            .flex()
+            .flex_col()
+            .text_size(px(self.font_points * 4. / 3.))
+            .line_height(px(self.font_points * 1.86))
+            .child(
+                div()
+                    .px(px(9.))
+                    .py(px(5.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(13.))
+                    .child(title),
+            )
+            .child(list)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+#[ignore = "requires Windows graphics and PDF_READER_TEST_MODEL"]
+fn clicking_original_and_translated_rows_reveals_their_pdf_anchors() {
+    use std::{rc::Rc, time::Instant};
+
+    let model = std::env::var_os("PDF_READER_TEST_MODEL").unwrap();
+    let (reader, changes) = Reader::for_viewport(model.into()).unwrap();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/P16-comments.pdf");
+    reader.open(path, String::new());
+    let start = Instant::now();
+    loop {
+        if let Some(v) = reader.view(u64::MAX)
+            && v.comments.len() == 3
+            && v.comments.iter().all(|c| c.phase == Phase::Ready)
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "comment translations did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let app =
+        Application::with_platform(Rc::new(gpui_windows::WindowsPlatform::new(false).unwrap()));
+    app.run(move |cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1120.), px(780.)),
+                cx,
+            ))),
+            focus: false,
+            ..Default::default()
+        };
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut v = Viewer::new(reader, changes, None, window, cx);
+                    v.update_view(window, cx);
+                    v.set_zoom(Zoom::Manual(3.));
+                    v
+                })
+            })
+            .unwrap();
+        cx.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        for (side, index) in [(CommentSide::Translated, 1), (CommentSide::Original, 0)] {
+            handle
+                .update(cx, |v, _, cx| {
+                    v.paper.scroll_to(point(px(10_000.), px(10_000.)));
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))
+                .unwrap();
+            let v = handle.read(cx).unwrap();
+            let anchor = v.view.comments[index].original.rects[0];
+            let before = v.paper.projection().unwrap().rect(anchor).center();
+            assert!(!v.paper.bounds.get().unwrap().contains(&before));
+            let list = &v.comments.scroll[side as usize];
+            let position = list.bounds_for_item(index).unwrap().center() + list.offset();
+            assert!(
+                list.bounds().contains(&position),
+                "row {index} at {position:?} outside list {:?}",
+                list.bounds()
+            );
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        modifiers: Modifiers::none(),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        modifiers: Modifiers::none(),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+            let v = handle.read(cx).unwrap();
+            let selected = v.comments.selected.as_ref().unwrap();
+            assert!(selected.index == index && selected.side == side);
+            let anchors = v.comments.anchors(&v.view);
+            assert_eq!(anchors, v.view.comments[index].original.rects);
+            let point = v.paper.projection().unwrap().rect(anchors[0]).center();
+            assert!(v.paper.bounds.get().unwrap().contains(&point));
+        }
+        handle
+            .update(cx, |v, w, cx| {
+                v.navigate(3, w, cx);
+                assert!(v.view.comments.is_empty() && v.comments.selected.is_none());
+            })
+            .unwrap();
+        cx.quit();
+    });
+}
