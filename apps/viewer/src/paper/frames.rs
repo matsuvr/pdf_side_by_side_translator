@@ -161,7 +161,7 @@ impl Frames {
         self.error.as_deref()
     }
 
-    #[cfg(feature = "bench-support")]
+    #[cfg(all(windows, feature = "bench-support"))]
     pub(super) fn has_exact_image(&self, request: Request) -> bool {
         self.images.front().is_some_and(|(key, _)| *key == request)
     }

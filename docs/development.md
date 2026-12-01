@@ -83,25 +83,23 @@ python scripts/benchmark_windows.py run --scenario text --viewer target/release/
 
 ## macOS / Apple Silicon
 
-XcodeとMetal Toolchainを使って、専用のMetalシェーダーをmacOS 14向けのMetalライブラリにコンパイルします。モデルの作り方と測定条件は[Metal版の検証記録](../experiments/metal-q4/README.md)を参照してください。
+Mac版では `scripts/build.py` が `scripts/prepare_llama.py` で指定したコミットのllama.cppをビルドし、Rustのビューアーに静的リンクします。ビルドにはXcode、Metal Toolchain、CMakeを使います。推論にはApple SiliconのMetal GPUが必要です。アプリはPFN公式の0.8B Q4_K_M GGUFを読み取り専用で開き、SHA-256を照合した重みを使います。モデルのファイル名とSHA-256は[モデル一覧](../deps/models.json)に記載しています。
 
 ```sh
-python3 scripts/build.py --model-file "$HOME/Models/plamo3-translate-0.8b-metal-q4.safetensors"
+python3 scripts/build.py --model-file "$HOME/Models/plamo-3-translate-0.8b-Q4_K_M.gguf"
 open "build/native/macos-arm64/Offline PDF Translator.app"
 export MACOSX_DEPLOYMENT_TARGET=14.0
-export PDF_READER_TEST_MODEL="$PWD/build/native/macos-arm64/plamo3-translate-0.8b-metal-q4.safetensors"
-cargo test --locked --release -p pdf-reader -- --include-ignored
+export TOOLCHAINS=Metal
+export PDF_READER_TEST_MODEL="$PWD/build/native/macos-arm64/plamo-3-translate-0.8b-Q4_K_M.gguf"
+cargo test --locked --release -p pdf-reader -p pdf-windows-viewer -- --include-ignored
 ```
 
-SwiftUIのウィンドウから、訳文の表示・選択・標準フォント・ページ移動・終了処理を確認するテストは次のコマンドで実行します。テスト実行ファイルもモデルの隣に置きます。
+GPUIの画面はWindowsとMacで共通です。Macでは次のコマンドでFinderからPDFを開く操作を確認できます。
 
 ```sh
-out="$PWD/build/native/macos-arm64"
-lib="$out/Offline PDF Translator.app/Contents/Frameworks"
-swiftc -swift-version 5 -parse-as-library -DVIEWER_UI_TEST -target arm64-apple-macosx14.0 \
-  -I crates/reader/include -L "$lib" -lpdf_reader -Xlinker -rpath -Xlinker "$lib" \
-  apps/macos/Viewer.swift tests/native/MacViewerTest.swift -o "$out/mac-viewer-test"
-"$out/mac-viewer-test" "$PWD/tests/fixtures/P01-simple.pdf"
+open -a "$PWD/build/native/macos-arm64/Offline PDF Translator.app" "$PWD/tests/fixtures/P01-simple.pdf"
 ```
+
+右矢印キーで2ページ目へ進むと、実験に使う12個のサンプルの訳が表示されます。訳文をクリックし、⌘Aで選択、⌘Cでコピーできます。スキャンPDFは⌘Oで `tests/fixtures/P15-scanned-text.pdf` を開き、OCRで読み取った本文の訳を確認します。
 
 モデル不要の回帰テストには `cargo test --locked --release -p pdf-reader` を使います。ビルド、fixture生成、署名、ZIP作成はすべて開発マシンで行います。

@@ -21,9 +21,9 @@ Windows版はGitHub ReleasesからZIP版とインストーラー版を入手で�
 
 | | Windows x64 | macOS 14以降・Apple Silicon |
 | --- | --- | --- |
-| UI | GPUI / Rust | SwiftUI / AppKit |
-| 翻訳 | Rust製CPU推論 | Apple Silicon向けのRust製Metal推論 |
-| 同梱モデル | `plamo-3-translate-0.8b-Q4_K_M.gguf` | `plamo3-translate-0.8b-metal-q4.safetensors` |
+| UI | GPUI / Rust | GPUI / Rust |
+| 翻訳 | Rust製CPU推論 | llama.cppのMetal推論 |
+| 同梱モデル | `plamo-3-translate-0.8b-Q4_K_M.gguf` | `plamo-3-translate-0.8b-Q4_K_M.gguf` |
 
 モデルはWindowsでは実行ファイル、Macではアプリバンドルの隣に置きます。アプリはモデルを読み取り専用で開きます。PDF・原文・訳文・閲覧位置・キャッシュはセッション中だけ使用します。
 

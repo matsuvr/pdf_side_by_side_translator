@@ -12,17 +12,23 @@ fn main() {
         .expect("locate the Windows resource compiler");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("viewer.res");
     let status = Command::new(rc)
+        .current_dir("../windows")
         .args(["/nologo", "/fo"])
         .arg(&out)
         .arg("viewer.rc")
         .status()
         .expect("start LLVM resource compiler");
     assert!(status.success(), "compile viewer resources");
-    println!("cargo:rerun-if-changed=viewer.rc");
-    println!("cargo:rerun-if-changed=app.manifest");
+    println!("cargo:rerun-if-changed=../windows/viewer.rc");
+    println!("cargo:rerun-if-changed=../windows/app.manifest");
     println!("cargo:rerun-if-changed=../../resources/app-icon.ico");
     println!("cargo:rustc-link-arg={}", out.display());
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn main() {
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {}

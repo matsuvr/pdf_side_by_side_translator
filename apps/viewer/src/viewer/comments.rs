@@ -208,7 +208,7 @@ impl Viewer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[::core::prelude::v1::test]
 #[ignore = "requires Windows graphics and PDF_READER_TEST_MODEL"]
 fn clicking_original_and_translated_rows_reveals_their_pdf_anchors() {

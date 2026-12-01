@@ -1,9 +1,35 @@
+#[cfg(target_os = "macos")]
+#[path = "../../scripts/llama-build.rs"]
+mod llama_build;
+
 #[cfg(any(windows, target_os = "macos"))]
 fn main() {
     use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
     let reader = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = reader.join("../..");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    #[cfg(target_os = "macos")]
+    {
+        llama_build::link();
+        let manifest = root.join("deps/models.json");
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let model = &catalog["macos"];
+        let hex = model["sha256"].as_str().unwrap();
+        assert_eq!(hex.len(), 64);
+        let digest: [u8; 32] =
+            std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
+        let size = model["bytes"].as_u64().unwrap();
+        fs::write(
+            out.join("pfn_model.rs"),
+            format!(
+                "const MODEL_SHA256: [u8; 32] = {digest:?};\nconst MODEL_SIZE: usize = {size};\n"
+            ),
+        )
+        .unwrap();
+        println!("cargo:rerun-if-changed={}", manifest.display());
+    }
     let build = root.join("build/native/reader-ocr");
     let run = |command: &mut Command| {
         let status = command.status().expect("start OCR build command");
@@ -11,7 +37,6 @@ fn main() {
     };
     let python = if cfg!(windows) { "python" } else { "python3" };
     run(Command::new(python).arg(root.join("scripts/bootstrap_image_reading.py")));
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let catalog = fs::read_to_string(root.join("deps/image_reading_models.tsv"))
         .expect("read OCR model catalog");
     let mut models = String::from("match key {\n");

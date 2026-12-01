@@ -19,7 +19,38 @@ const HOVER: u32 = 0xecf3fb;
 const SELECTED: u32 = 0xdcecff;
 const ACCENT: u32 = 0x005fb8;
 const ROW_HEIGHT: f32 = 29.;
-const TITLE: &str = "モデルを選択";
+#[derive(Clone, Copy)]
+pub(crate) enum FileKind {
+    #[cfg(target_os = "macos")]
+    Pdf,
+    Model,
+}
+
+impl FileKind {
+    fn title(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Pdf => "PDFを開く",
+            Self::Model => "モデルを選択",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Pdf => "PDF (*.pdf)",
+            Self::Model => "GGUF モデル (*.gguf)",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Pdf => "pdf",
+            Self::Model => "gguf",
+        }
+    }
+}
 
 pub(crate) struct PickerAssets;
 
@@ -116,6 +147,7 @@ impl Column {
 }
 
 pub(crate) struct FilePicker {
+    kind: FileKind,
     places: Vec<Place>,
     directory: PathBuf,
     back: Vec<PathBuf>,
@@ -140,7 +172,7 @@ pub(crate) struct FilePicker {
 impl EventEmitter<PickerEvent> for FilePicker {}
 
 impl FilePicker {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(kind: FileKind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let places = files::places();
         let start = places
             .iter()
@@ -164,6 +196,7 @@ impl FilePicker {
         cx.observe(&file_name, |_, _, cx| cx.notify()).detach();
         file_name.focus_handle(cx).focus(window, cx);
         let mut picker = Self {
+            kind,
             places,
             directory: PathBuf::new(),
             back: Vec::new(),
@@ -206,16 +239,17 @@ impl FilePicker {
         self.error = None;
         let focus_list =
             navigation != Navigation::Refresh && self.address.read(cx).is_focused(window);
+        let kind = self.kind;
         let read = cx.background_spawn(async move {
             let path = if path.as_os_str().is_empty() {
                 path
             } else {
                 std::path::absolute(&path).unwrap_or(path)
             };
-            let result = read_target(&path, allow_file);
+            let result = read_target(&path, allow_file, kind);
             if navigation == Navigation::Initial && result.is_err() && !path.as_os_str().is_empty()
             {
-                return (PathBuf::new(), read_target(Path::new(""), false));
+                return (PathBuf::new(), read_target(Path::new(""), false, kind));
             }
             (path, result)
         });
@@ -411,8 +445,8 @@ impl FilePicker {
             "enter" | "return" => self.open_selection(window, cx),
             "space" if self.open_focus.is_focused(window) => self.open_selection(window, cx),
             "space" if self.cancel_focus.is_focused(window) => cx.emit(PickerEvent::Cancel),
-            "l" if mods.control => self.edit_address(window, cx),
-            "e" | "f" if mods.control => self.search.focus_handle(cx).focus(window, cx),
+            "l" if mods.secondary(cx) => self.edit_address(window, cx),
+            "e" | "f" if mods.secondary(cx) => self.search.focus_handle(cx).focus(window, cx),
             "left" if mods.alt => self.go(Navigation::Back, window, cx),
             "right" if mods.alt => self.go(Navigation::Forward, window, cx),
             "up" if mods.alt => self.go_up(window, cx),
@@ -492,7 +526,7 @@ impl FilePicker {
             .bg(white())
             .cursor_text()
             .on_click(cx.listener(|picker, _, window, cx| picker.edit_address(window, cx)))
-            .child(Self::crumb("PC", PathBuf::new(), true, cx));
+            .child(Self::crumb(files::COMPUTER, PathBuf::new(), true, cx));
         let ancestors: Vec<_> = self
             .directory
             .ancestors()
@@ -693,7 +727,7 @@ impl FilePicker {
         } else if entry.folder {
             ("folder", 0xb47812, "フォルダー")
         } else {
-            ("file", ACCENT, "GGUF モデル")
+            ("file", ACCENT, self.kind.label())
         };
         div()
             .id(index)
@@ -825,7 +859,11 @@ impl Render for FilePicker {
                     .items_center()
                     .gap(px(7.))
                     .child(Self::icon("file", 18., ACCENT))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(TITLE)),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.kind.title()),
+                    ),
             )
             .child(Self::icon_button(
                 "close",
@@ -909,7 +947,7 @@ impl Render for FilePicker {
                             .border_color(rgb(BORDER))
                             .bg(white())
                             .text_color(rgb(MUTED))
-                            .child("GGUF モデル (*.gguf)"),
+                            .child(self.kind.label()),
                     )
                     .child(open)
                     .child(cancel),
@@ -917,7 +955,7 @@ impl Render for FilePicker {
         div()
             .id("picker-dialog")
             .role(Role::Dialog)
-            .aria_label(TITLE)
+            .aria_label(self.kind.title())
             .w(px(960.))
             .max_w(relative(0.95))
             .h(px(590.))

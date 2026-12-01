@@ -623,6 +623,11 @@ fn utf16_offset(text: &str, offset: usize) -> usize {
 
 pub fn bind(cx: &mut App) {
     let scope = Some("ReaderInput");
+    let [select_all, paste, cut, copy] = if cfg!(target_os = "macos") {
+        ["cmd-a", "cmd-v", "cmd-x", "cmd-c"]
+    } else {
+        ["ctrl-a", "ctrl-v", "ctrl-x", "ctrl-c"]
+    };
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, scope),
         KeyBinding::new("delete", Delete, scope),
@@ -630,12 +635,12 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("right", Right, scope),
         KeyBinding::new("shift-left", SelectLeft, scope),
         KeyBinding::new("shift-right", SelectRight, scope),
-        KeyBinding::new("ctrl-a", SelectAll, scope),
+        KeyBinding::new(select_all, SelectAll, scope),
         KeyBinding::new("home", Home, scope),
         KeyBinding::new("end", End, scope),
-        KeyBinding::new("ctrl-v", Paste, scope),
-        KeyBinding::new("ctrl-x", Cut, scope),
-        KeyBinding::new("ctrl-c", Copy, scope),
+        KeyBinding::new(paste, Paste, scope),
+        KeyBinding::new(cut, Cut, scope),
+        KeyBinding::new(copy, Copy, scope),
     ]);
 }
 

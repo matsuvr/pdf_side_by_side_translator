@@ -22,7 +22,7 @@ impl Tokenizer {
         Self::from_metadata(&parse_tokenizer_jsonl(bytes)?)
     }
 
-    fn from_metadata(meta: &HashMap<String, Value>) -> Result<Self> {
+    pub(crate) fn from_metadata(meta: &HashMap<String, Value>) -> Result<Self> {
         let tokens = match meta.get("tokenizer.ggml.tokens") {
             Some(Value::Strings(t)) => t.clone(),
             _ => return Err(err("missing tokens")),

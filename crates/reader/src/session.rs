@@ -819,10 +819,15 @@ impl Reader {
     pub fn diagnostics(&self, platform: &str) -> String {
         let state = self.shared.state.lock().unwrap();
         let d = &state.diagnostics;
+        let engine = if cfg!(target_os = "macos") {
+            "llama.cpp"
+        } else {
+            "Rust"
+        };
         let mut out = format!(
             "Offline PDF Translator 0.4.2\n\
              Platform: {platform}\n\
-             Engine: Rust / PLaMo 3 Translate 0.8B\n\
+             Engine: {engine} / PLaMo 3 Translate 0.8B\n\
              Supported metadata: plamo3 / tokenizer plamo3 / PFML3 profile\n\
              OCR: Tesseract 5.5.0 / Leptonica 1.85.0 / CLD2 (53 languages)\n\
              Backend: {}\n\

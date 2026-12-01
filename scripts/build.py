@@ -56,19 +56,21 @@ def build(output=OUTPUT):
         if platform.machine() != "arm64":
             raise RuntimeError("Build the macOS viewer on Apple Silicon.")
         env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="14.0")
-        run(["cargo", "build", "--release", "--locked", "-p", "pdf-reader"], env=env)
+        # Recent Xcode releases install the Metal compiler as a separate toolchain.
+        if subprocess.run(["xcrun", "--sdk", "macosx", "metal", "--version"],
+                          env=env, capture_output=True).returncode:
+            env["TOOLCHAINS"] = "Metal"
+        run([sys.executable, ROOT / "scripts/prepare_llama.py"], env=env)
+        run(["cargo", "build", "--release", "--locked", "--target-dir", ROOT / "target",
+             "-p", "pdf-windows-viewer", "--bin", EXE], env=env)
         contents = output / (PRODUCT + ".app") / "Contents"
         for name in ["MacOS", "Frameworks", "Resources"]:
             (contents / name).mkdir(parents=True, exist_ok=True)
-        library = contents / "Frameworks/libpdf_reader.dylib"
+        # An incremental build can reuse a bundle created by the former Swift viewer.
+        (contents / "Frameworks/libpdf_reader.dylib").unlink(missing_ok=True)
         ocr_library = contents / "Frameworks/libpdf_ocr.dylib"
-        shutil.copy2(ROOT / "target/release/libpdf_reader.dylib", library)
+        shutil.copy2(ROOT / "target/release" / EXE, contents / "MacOS" / EXE)
         shutil.copy2(ROOT / "build/native/reader-ocr/bin/libpdf_ocr.dylib", ocr_library)
-        run(["install_name_tool", "-id", "@rpath/libpdf_reader.dylib", library])
-        run(["install_name_tool", "-id", "@rpath/libpdf_ocr.dylib", ocr_library])
-        run(["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-target", "arm64-apple-macosx14.0",
-             "-I", "crates/reader/include", "-L", library.parent, "-lpdf_reader", "-Xlinker", "-rpath",
-             "-Xlinker", "@executable_path/../Frameworks", "apps/macos/Viewer.swift", "-o", contents / "MacOS" / EXE], env=env)
         props = dict(CFBundleExecutable=EXE, CFBundleIdentifier="io.github.matsuvr.offline-pdf-translator",
                      CFBundleName=PRODUCT, CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
                      CFBundleShortVersionString="0.4.2", CFBundleVersion="0.4.2", CFBundleIconFile="app-icon",
@@ -78,7 +80,6 @@ def build(output=OUTPUT):
         (contents / "Info.plist").write_bytes(plistlib.dumps(props))
         shutil.copy2(ROOT / "resources/app-icon.icns", contents / "Resources")
         run(["codesign", "--force", "--sign", "-", ocr_library])
-        run(["codesign", "--force", "--sign", "-", library])
         run(["codesign", "--force", "--sign", "-", contents.parent])
         run(["codesign", "--verify", "--deep", "--strict", contents.parent])
     elif sys.platform == "win32":

@@ -6,19 +6,22 @@ use std::{
 
 use gpui::{prelude::*, *};
 mod comments;
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests;
 use comments::{CommentPanes, CommentSide};
 use pdf_reader::{PagePosition, PdfRect, Phase, Reader, View};
 
 use crate::{
-    file_picker::{FilePicker, PickerAssets, PickerEvent},
+    file_picker::{FileKind, FilePicker, PickerAssets, PickerEvent},
     input::TextInput,
-    open_pdf_dialog,
     paper::{Paper, Zoom},
 };
 
-#[cfg(feature = "bench-support")]
+#[cfg(all(windows, feature = "bench-support"))]
 pub mod benchmark;
 
+const SHORTCUT: &str = if cfg!(windows) { "Ctrl+" } else { "⌘" };
+const UI_FONT: &str = if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" };
 const TITLE: &str = "Offline PDF Translator";
 const BACKGROUND: u32 = 0xf3f3f3;
 const PAPER_BACKGROUND: u32 = 0xf7f7f7;
@@ -81,7 +84,7 @@ enum Command {
 
 enum Dialog {
     Info(&'static str, String),
-    ModelFile(Entity<FilePicker>),
+    FilePicker(Entity<FilePicker>),
     Password,
     TextSize,
 }
@@ -325,11 +328,12 @@ impl Viewer {
         }
     }
 
+    #[cfg(windows)]
     fn pick_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_some() {
             return;
         }
-        let receive = match open_pdf_dialog::open(window) {
+        let receive = match crate::open_pdf_dialog::open(window) {
             Ok(receive) => receive,
             Err(error) => {
                 self.open_info("PDFを開けませんでした", error);
@@ -366,21 +370,30 @@ impl Viewer {
         .detach();
     }
 
-    fn pick_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picker = cx.new(|cx| FilePicker::new(window, cx));
-        cx.subscribe_in(&picker, window, |viewer, picker, event, window, cx| {
-            if !matches!(&viewer.dialog, Some(Dialog::ModelFile(active)) if active == picker) {
+    #[cfg(target_os = "macos")]
+    fn pick_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_file(FileKind::Pdf, window, cx);
+    }
+
+    fn pick_file(&mut self, kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| FilePicker::new(kind, window, cx));
+        cx.subscribe_in(&picker, window, move |viewer, picker, event, window, cx| {
+            if !matches!(&viewer.dialog, Some(Dialog::FilePicker(active)) if active == picker) {
                 return;
             }
             viewer.dialog = None;
             viewer.paper_focus.focus(window, cx);
             if let PickerEvent::Open(path) = event {
-                viewer.reader.select_model(path.clone());
+                match kind {
+                    #[cfg(target_os = "macos")]
+                    FileKind::Pdf => viewer.open(path.clone(), window, cx),
+                    FileKind::Model => viewer.reader.select_model(path.clone()),
+                }
             }
             cx.notify();
         })
         .detach();
-        self.dialog = Some(Dialog::ModelFile(picker));
+        self.dialog = Some(Dialog::FilePicker(picker));
     }
 
     fn phase_label(&self) -> &'static str {
@@ -465,9 +478,9 @@ impl Viewer {
     }
 
     fn read_notice(filename: &str) -> String {
-        std::env::current_exe()
+        pdf_reader::app_directory()
             .ok()
-            .and_then(|path| std::fs::read_to_string(path.with_file_name(filename)).ok())
+            .and_then(|path| std::fs::read_to_string(path.join(filename)).ok())
             .unwrap_or_else(|| format!("配布ZIPにある {filename} を参照してください。"))
     }
 
@@ -543,7 +556,7 @@ impl Viewer {
                 self.easy = easy;
                 self.reader.translation_options(self.automatic, easy);
             }
-            Command::PickModel => self.pick_model(window, cx),
+            Command::PickModel => self.pick_file(FileKind::Model, window, cx),
             Command::Ocr => if self.view.count > 0 {
                 self.reader.image_reading(!self.view.ocr_enabled);
             },
@@ -552,8 +565,8 @@ impl Viewer {
                 self.reader.ocr_language(&self.language_choice);
             }
             Command::Help => self.open_info("操作方法",
-                "PDFを開くか、画面へドロップしてください。左に原文、右に現在ページの日本語訳を表示します。\n\n原文と訳文を選択してコピーできます。Ctrl+FでPDF内を検索します。原文の上でCtrl+ホイールを使うと倍率を調整できます。"),
-            Command::Diagnostics => self.open_info("診断情報", self.reader.diagnostics("Windows / GPUI")),
+                format!("PDFを開くか、画面へドロップしてください。左に原文、右に現在ページの日本語訳を表示します。\n\n原文と訳文を選択してコピーできます。{SHORTCUT}FでPDF内を検索します。原文の上で{SHORTCUT}ホイールを使うと倍率を調整できます。")),
+            Command::Diagnostics => self.open_info("診断情報", self.reader.diagnostics(if cfg!(windows) { "Windows / GPUI" } else { "macOS arm64 / GPUI" })),
             Command::Licenses => self.open_info("ライセンス", Self::read_notice("THIRD_PARTY_NOTICES.txt")),
             Command::ModelLicense => self.open_info("PLaMoコミュニティライセンス契約", Self::read_notice("PLaMo-Community-ja.txt")),
             Command::About => self.open_info("このアプリについて",
@@ -597,7 +610,7 @@ impl Viewer {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pdf_dialog_open || matches!(self.dialog, Some(Dialog::ModelFile(_))) {
+        if self.pdf_dialog_open || matches!(self.dialog, Some(Dialog::FilePicker(_))) {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -685,7 +698,7 @@ impl Viewer {
                 return;
             }
         }
-        let command = if mods.control {
+        let command = if mods.secondary(cx) {
             match key {
                 "o" => Command::Open,
                 "w" => Command::Close,
@@ -782,7 +795,7 @@ impl Viewer {
         let active = self.view.count > 0;
         let mut rows: Vec<(String, String, Command, bool)> = Vec::new();
         let mut add = |label: &str, shortcut: &str, command: Command, enabled: bool| {
-            rows.push((label.to_owned(), shortcut.to_owned(), command, enabled));
+            rows.push((label.to_owned(), shortcut.replace("Ctrl+", SHORTCUT), command, enabled));
         };
         match menu {
             Menu::File => {
@@ -1251,7 +1264,7 @@ impl Viewer {
                 profiling::scope!("Viewer::scroll PDF");
                 if v.paper.ready() {
                     let delta = e.delta.pixel_delta(px(38.));
-                    if e.modifiers.control && delta.y != px(0.) {
+                    if e.modifiers.secondary(cx) && delta.y != px(0.) {
                         v.step_zoom(if delta.y > px(0.) { 1.125 } else { 1. / 1.125 });
                     } else {
                         let delta = if e.modifiers.shift {
@@ -1310,7 +1323,7 @@ impl Viewer {
             )
         });
         let text = StyledText::new(self.body().to_owned()).with_highlights(selection);
-        #[cfg(feature = "bench-support")]
+        #[cfg(all(windows, feature = "bench-support"))]
         benchmark::text_in_frame(&self.view);
         self.body_layout = text.layout().clone();
         div()
@@ -1347,7 +1360,7 @@ impl Viewer {
 
     fn dialog_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (title, body, editor, close) = match self.dialog.as_ref()? {
-            Dialog::ModelFile(picker) => return Some(Self::modal(picker.clone())),
+            Dialog::FilePicker(picker) => return Some(Self::modal(picker.clone())),
             Dialog::Info(title, body) => (*title, body.clone(), None, "閉じる"),
             Dialog::Password => (
                 "PDFのパスワード",
@@ -1609,7 +1622,7 @@ impl Render for Viewer {
             .flex_col()
             .bg(rgb(BACKGROUND))
             .text_color(rgb(INK))
-            .font_family("Segoe UI")
+            .font_family(UI_FONT)
             .text_size(px(14.))
             .line_height(px(20.))
             .on_key_down(cx.listener(Self::key))
@@ -1670,7 +1683,8 @@ impl Render for Viewer {
     }
 }
 
-fn cpu_percent(last: &mut Option<(u64, u64)>) -> Option<u64> {
+#[cfg(windows)]
+fn cpu_ticks() -> Option<(u64, u64)> {
     use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
     let (mut idle, mut kernel, mut user) = (
         FILETIME::default(),
@@ -1682,7 +1696,34 @@ fn cpu_percent(last: &mut Option<(u64, u64)>) -> Option<u64> {
     }
     let ticks =
         |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-    let (idle, all) = (ticks(idle), ticks(kernel) + ticks(user));
+    Some((ticks(idle), ticks(kernel) + ticks(user)))
+}
+
+#[cfg(target_os = "macos")]
+fn cpu_ticks() -> Option<(u64, u64)> {
+    let mut ticks = [0u32; libc::HOST_CPU_LOAD_INFO_COUNT as usize];
+    let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
+    let status = unsafe {
+        let host = mach2::mach_init::mach_host_self();
+        let result = libc::host_statistics(
+            host,
+            libc::HOST_CPU_LOAD_INFO,
+            ticks.as_mut_ptr().cast(),
+            &mut count,
+        );
+        mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), host);
+        result
+    };
+    (status == libc::KERN_SUCCESS && count == libc::HOST_CPU_LOAD_INFO_COUNT).then(|| {
+        (
+            u64::from(ticks[libc::CPU_STATE_IDLE as usize]),
+            ticks.into_iter().map(u64::from).sum(),
+        )
+    })
+}
+
+fn cpu_percent(last: &mut Option<(u64, u64)>) -> Option<u64> {
+    let (idle, all) = cpu_ticks()?;
     let (previous_idle, previous_all) = last.replace((idle, all))?;
     let elapsed = all.saturating_sub(previous_all);
     let running = elapsed.saturating_sub(idle.saturating_sub(previous_idle));
@@ -1691,21 +1732,44 @@ fn cpu_percent(last: &mut Option<(u64, u64)>) -> Option<u64> {
 
 pub fn run(
     initial: Option<PathBuf>,
-    #[cfg(feature = "bench-support")] bench: Option<benchmark::Config>,
+    #[cfg(all(windows, feature = "bench-support"))] bench: Option<benchmark::Config>,
 ) -> Result<(), String> {
+    #[cfg(windows)]
     let platform = {
         profiling::scope!("Viewer::initialize Windows platform");
         gpui_windows::WindowsPlatform::new(false).map_err(|error| error.to_string())?
     };
+    #[cfg(target_os = "macos")]
+    let platform = gpui_macos::MacPlatform::new(false);
     let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(PickerAssets);
+    #[cfg(target_os = "macos")]
+    let finder_files = {
+        let (send, receive) = async_channel::unbounded();
+        app.on_open_urls(move |urls| {
+            if let Some(path) = urls
+                .into_iter()
+                .filter_map(|s| url::Url::parse(&s).ok())
+                .filter_map(|url| url.to_file_path().ok())
+                .find(|path| {
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                })
+            {
+                let _ = send.try_send(path);
+            }
+        });
+        receive
+    };
     app.run(move |cx| {
         profiling::scope!("Viewer::initialize window");
         crate::input::bind(cx);
         let model = pdf_reader::bundled_model();
-        #[cfg(feature = "bench-support")]
-        let model = bench.as_ref().map_or(model, |bench| Ok(bench.model.clone()));
-        let reader = model
-            .and_then(|path| Reader::for_viewport(path).map_err(|error| error.to_string()));
+        #[cfg(all(windows, feature = "bench-support"))]
+        let model = bench
+            .as_ref()
+            .map_or(model, |bench| Ok(bench.model.clone()));
+        let reader =
+            model.and_then(|path| Reader::for_viewport(path).map_err(|error| error.to_string()));
         let title = if reader.is_ok() {
             TITLE.into()
         } else {
@@ -1731,15 +1795,32 @@ pub fn run(
                     cx.new(move |cx| Viewer::new(reader, changes, initial, window, cx))
                 })
                 .map(|window| {
-                    #[cfg(feature = "bench-support")]
+                    #[cfg(all(windows, feature = "bench-support"))]
                     if let Some(bench) = bench {
                         benchmark::start(bench, window, cx);
                     }
-                    #[cfg(not(feature = "bench-support"))]
+                    #[cfg(target_os = "macos")]
+                    cx.spawn(async move |cx| {
+                        while let Ok(path) = finder_files.recv().await {
+                            if window
+                                .update(cx, |viewer, window, cx| {
+                                    if matches!(viewer.dialog.take(), Some(Dialog::Password)) {
+                                        viewer.password.update(cx, |input, cx| input.set("", cx));
+                                    }
+                                    viewer.open(path, window, cx);
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    #[cfg(all(windows, not(feature = "bench-support")))]
                     let _ = window;
                 })
             }
-            #[cfg(feature = "bench-support")]
+            #[cfg(all(windows, feature = "bench-support"))]
             Err(error) if bench.is_some() => {
                 bench.unwrap().finish(Err(error), cx);
                 return;
@@ -1773,7 +1854,7 @@ impl Render for StartupError {
             .p_6()
             .bg(rgb(BACKGROUND))
             .text_color(rgb(INK))
-            .font_family("Segoe UI")
+            .font_family(UI_FONT)
             .child("ビューアーを起動できませんでした。")
             .child(div().mt_2().child(self.0.clone()))
     }

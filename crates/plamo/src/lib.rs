@@ -11,6 +11,7 @@ use gguf::{Gguf as Weights, Tensor};
 use pool::Pool;
 use std::{io, path::Path};
 pub use tokenizer::Tokenizer;
+pub use gguf::GgufDirectory;
 
 pub fn recommended_threads() -> usize {
     pool::recommended_threads()

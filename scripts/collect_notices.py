@@ -16,7 +16,7 @@ def collect():
     target = "aarch64-apple-darwin" if MAC else "x86_64-pc-windows-msvc"
     def cargo(*args):
         return subprocess.check_output(["cargo", *args], cwd=ROOT, encoding="utf-8")
-    package = "pdf-reader" if MAC else "pdf-windows-viewer"
+    package = "pdf-windows-viewer"
     tree = cargo("tree", "--locked", "-p", package, "--target", target, "--edges",
                  "normal", "--prefix", "none", "--format", "{p}", "--no-dedupe")
     selected = {line.partition(" (")[0] for line in tree.splitlines()}
@@ -43,13 +43,17 @@ def collect():
                      if path.read_text(encoding="utf-8-sig", errors="replace").strip() == "../../LICENSE-APACHE"
                      else path for path in files]
         add(label, files)
+    if MAC:
+        from prepare_llama import REV
+        upstream = ROOT / ".work" / ("llama-" + REV)
+        add("llama.cpp / ggml " + REV, [upstream / "LICENSE", *license_files(upstream / "licenses")])
+        add("Apple clang compiler-rt", [ROOT / "licenses/LLVM-compiler-rt.txt"])
     ocr_sources = ROOT / ".work/src"
     add("Tesseract 5.5.0 / tessdata_fast (OCR recognition models)", [ocr_sources / "Tesseract/LICENSE"])
     add("Leptonica 1.85.0", [ocr_sources / "Leptonica/leptonica-license.txt"])
     add("CLD2", [ocr_sources / "CLD2/LICENSE"])
-    if not MAC:
-        add("GPUIFileManager (model picker address bar)", [ROOT / "licenses/GPUIFileManager-MIT.txt"])
-        add("Microsoft Fluent System Icons", [ROOT / "licenses/Fluent-System-Icons-MIT.txt"])
+    add("GPUIFileManager (model picker address bar)", [ROOT / "licenses/GPUIFileManager-MIT.txt"])
+    add("Microsoft Fluent System Icons", [ROOT / "licenses/Fluent-System-Icons-MIT.txt"])
     sections = ["Offline PDF Translator — Built with PLaMo", target, "\n".join(inventory)]
     sections.extend("--- " + ", ".join(owners) + " ---\n" + text for text, owners in notices.items())
     return "\n\n".join(sections) + "\n"

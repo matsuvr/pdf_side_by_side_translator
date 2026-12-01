@@ -9,9 +9,12 @@ use std::{
 
 use gpui::{prelude::*, *};
 use pdf_reader::{Document, PdfRect};
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
 use windows::Win32::{Foundation::HWND, Graphics::Gdi::InvalidateRect};
 
+#[cfg(windows)]
 fn wake_paint(window: &Window) {
     // The Windows backend normally waits for its next vsync to process dirty views.
     // WM_PAINT lets GPUI present a ready page as soon as this entity update returns.
@@ -125,6 +128,7 @@ impl Paper {
                         .update_in(cx, |_, window, cx| {
                             if cache.borrow_mut().accept(request, result, window) {
                                 cx.notify();
+                                #[cfg(windows)]
                                 wake_paint(window);
                             }
                         })
@@ -205,14 +209,17 @@ impl Paper {
         }
     }
 
-    pub fn request_frame(&self, window: &Window) {
+    pub fn request_frame(&self, window: &mut Window) {
         if let Some(bounds) = self.bounds.get() {
             let projection = self.projection_for(bounds);
             if let Some(request) =
                 Request::visible(self.page_number, projection, bounds, window.scale_factor())
                 && self.frames.borrow_mut().prepare(request).is_some()
             {
+                #[cfg(windows)]
                 wake_paint(window);
+                #[cfg(target_os = "macos")]
+                window.refresh();
             }
         }
     }
@@ -236,7 +243,7 @@ impl Paper {
                     .and_then(|request| {
                         let mut frames = frames.borrow_mut();
                         let frame = frames.prepare(request);
-                        #[cfg(feature = "bench-support")]
+                        #[cfg(all(windows, feature = "bench-support"))]
                         if number == 1
                             && matches!(zoom, Zoom::Manual(_))
                             && frames.has_exact_image(request)
@@ -266,7 +273,7 @@ impl Paper {
                         0,
                         false,
                     );
-                    #[cfg(feature = "bench-support")]
+                    #[cfg(all(windows, feature = "bench-support"))]
                     if number == 1 && painted.is_ok() {
                         crate::viewer::benchmark::first_page_painted();
                     }

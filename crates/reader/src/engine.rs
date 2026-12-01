@@ -1,17 +1,8 @@
-#[cfg(target_os = "macos")]
-use sha2::{Digest, Sha256};
-use std::{
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
-
+use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
+use std::{fs::File, io::Read};
+
 pub const MODEL: &str = "plamo-3-translate-0.8b-Q4_K_M.gguf";
-#[cfg(target_os = "macos")]
-pub const MODEL: &str = plamo_metal_q4::MODEL_FILENAME;
-#[cfg(target_os = "macos")]
-const GGUF_MODEL: &str = "plamo-3-translate-0.8b-Q4_K_M.gguf";
 
 pub fn app_directory() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -26,16 +17,7 @@ pub fn app_directory() -> Result<PathBuf, String> {
 }
 
 pub fn bundled_model() -> Result<PathBuf, String> {
-    let directory = app_directory()?;
-    let primary = directory.join(MODEL);
-    #[cfg(target_os = "macos")]
-    if !primary.is_file() {
-        let gguf = directory.join(GGUF_MODEL);
-        if gguf.is_file() {
-            return Ok(gguf);
-        }
-    }
-    Ok(primary)
+    Ok(app_directory()?.join(MODEL))
 }
 
 pub fn has_bundled_model() -> bool {
@@ -50,6 +32,7 @@ pub struct ModelInfo {
     pub digest: [u8; 32],
 }
 
+#[cfg(not(target_os = "macos"))]
 fn open_gguf(path: &Path) -> Result<(plamo3_translate_rs::Engine, ModelInfo), String> {
     profiling::scope!("Load GGUF");
     let file = File::open(path)
@@ -131,85 +114,7 @@ impl Translator {
 }
 
 #[cfg(target_os = "macos")]
-enum MacBackend {
-    Metal(plamo_metal_q4::Engine),
-    Cpu(plamo3_translate_rs::Engine),
-}
-
+#[path = "llama.rs"]
+mod llama;
 #[cfg(target_os = "macos")]
-pub struct Translator {
-    backend: MacBackend,
-    info: ModelInfo,
-}
-
-#[cfg(target_os = "macos")]
-fn file_sha256(path: &Path) -> Result<[u8; 32], String> {
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher.finalize().into())
-}
-
-#[cfg(target_os = "macos")]
-impl Translator {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let mut magic = [0u8; 4];
-        let is_gguf = File::open(path)
-            .and_then(|mut f| f.read_exact(&mut magic))
-            .is_ok()
-            && &magic == b"GGUF";
-        if is_gguf || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf")) {
-            let (engine, info) = open_gguf(path)?;
-            return Ok(Self {
-                backend: MacBackend::Cpu(engine),
-                info,
-            });
-        }
-        let engine = plamo_metal_q4::Engine::open(path).map_err(|e| {
-            if e.downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            {
-                format!("アプリと同じフォルダーに {MODEL} を置くか、「モデル設定」から選択してください。")
-            } else {
-                e.to_string()
-            }
-        })?;
-        let digest = file_sha256(path)?;
-        Ok(Self {
-            backend: MacBackend::Metal(engine),
-            info: ModelInfo {
-                backend: "Metal",
-                context: 32768,
-                threads: 1,
-                digest,
-            },
-        })
-    }
-    pub fn info(&self) -> &ModelInfo {
-        &self.info
-    }
-    pub fn translate(
-        &self,
-        source: &str,
-        easy: bool,
-        cancelled: impl Fn() -> bool,
-        publish: impl FnMut(&str),
-    ) -> Result<String, String> {
-        match &self.backend {
-            MacBackend::Metal(engine) => engine
-                .translate_stream(source, easy, cancelled, publish)
-                .map(|r| r.text)
-                .map_err(|e| e.to_string()),
-            MacBackend::Cpu(engine) => engine
-                .translate_page_stream(source, easy, cancelled, publish)
-                .map_err(|e| e.to_string()),
-        }
-    }
-}
+pub use llama::Translator;

@@ -1,12 +1,5 @@
-use std::{
-    cmp::Ordering,
-    ffi::OsString,
-    fs, io,
-    os::windows::{ffi::OsStringExt, fs::MetadataExt},
-    path::{Path, PathBuf},
-    ptr,
-};
-
+use super::{Entry, Place};
+use std::{cmp::Ordering, ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf, ptr};
 use windows_sys::{
     Win32::{
         Foundation::{FILETIME, SYSTEMTIME},
@@ -22,21 +15,6 @@ use windows_sys::{
     },
     core::GUID,
 };
-
-fn accepts_model(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
-}
-
-pub(super) struct Entry {
-    pub path: PathBuf,
-    pub name: String,
-    pub search_name: String,
-    sort_name: Vec<u16>,
-    pub folder: bool,
-    pub modified: u64,
-    pub size: u64,
-}
 
 impl Entry {
     pub fn compare_name(&self, other: &Self) -> Ordering {
@@ -63,91 +41,37 @@ impl Entry {
             local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
         )
     }
-
-    pub fn size_label(&self) -> String {
-        if self.folder {
-            String::new()
-        } else {
-            format!("{} KB", self.size.div_ceil(1024))
-        }
-    }
 }
 
-pub(super) enum Target {
-    Folder(Vec<Entry>),
-    File,
-}
-
-pub(super) fn read_target(path: &Path, allow_file: bool) -> io::Result<Target> {
-    if path.as_os_str().is_empty() {
-        let drives = unsafe { GetLogicalDrives() };
-        if drives == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let entries = ('A'..='Z')
-            .enumerate()
-            .filter(|(index, _)| drives & (1 << index) != 0)
-            .map(|(_, letter)| {
-                let name = format!("{letter}:\\");
-                Entry {
-                    path: PathBuf::from(&name),
-                    search_name: name.to_lowercase(),
-                    sort_name: wide_name(&name),
-                    name,
-                    folder: true,
-                    modified: 0,
-                    size: 0,
-                }
-            })
-            .collect();
-        return Ok(Target::Folder(entries));
+pub(super) fn drives() -> io::Result<Vec<Entry>> {
+    let drives = unsafe { GetLogicalDrives() };
+    if drives == 0 {
+        return Err(io::Error::last_os_error());
     }
-    if allow_file {
-        let metadata = fs::metadata(path)?;
-        if metadata.is_file() {
-            return if accepts_model(path) {
-                Ok(Target::File)
-            } else {
-                Err(io::Error::other(".gguf ファイルを指定してください。"))
-            };
-        }
-    }
-    let entries = fs::read_dir(path)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            let file_type = entry.file_type().ok()?;
-            let folder = file_type.is_dir() || (file_type.is_symlink() && path.is_dir());
-            if !folder && !accepts_model(&path) {
-                return None;
-            }
-            let metadata = entry.metadata().ok();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            Some(Entry {
-                path,
+    let entries = ('A'..='Z')
+        .enumerate()
+        .filter(|(index, _)| drives & (1 << index) != 0)
+        .map(|(_, letter)| {
+            let name = format!("{letter}:\\");
+            Entry {
+                path: PathBuf::from(&name),
                 search_name: name.to_lowercase(),
                 sort_name: wide_name(&name),
                 name,
-                folder,
-                modified: metadata.as_ref().map_or(0, MetadataExt::last_write_time),
-                size: metadata.as_ref().map_or(0, MetadataExt::file_size),
-            })
+                folder: true,
+                modified: 0,
+                size: 0,
+            }
         })
         .collect();
-    Ok(Target::Folder(entries))
+    Ok(entries)
 }
 
-fn wide_name(name: &str) -> Vec<u16> {
+pub(super) fn wide_name(name: &str) -> Vec<u16> {
     name.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-pub(super) struct Place {
-    pub label: &'static str,
-    pub icon: &'static str,
-    pub path: PathBuf,
-}
-
-pub(super) fn places() -> Vec<Place> {
+pub(in crate::file_picker) fn places() -> Vec<Place> {
     let mut places: Vec<_> = [
         ("ホーム", "home", FOLDERID_Profile),
         ("デスクトップ", "desktop", FOLDERID_Desktop),
@@ -159,7 +83,7 @@ pub(super) fn places() -> Vec<Place> {
     .filter_map(|(label, icon, id)| known_folder(&id).map(|path| Place { label, icon, path }))
     .collect();
     places.push(Place {
-        label: "PC",
+        label: super::COMPUTER,
         icon: "computer",
         path: PathBuf::new(),
     });
@@ -182,4 +106,8 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     };
     unsafe { CoTaskMemFree(path.cast()) };
     folder
+}
+
+pub(super) fn modified(meta: &std::fs::Metadata) -> u64 {
+    std::os::windows::fs::MetadataExt::last_write_time(meta)
 }

@@ -203,6 +203,13 @@ fn real_translation_and_navigation() {
     assert_eq!(progress.phase, Phase::Translating, "{}", progress.message);
     let first = wait(&reader, finish);
     assert_eq!(first.phase, Phase::Ready, "{}", first.message);
+    #[cfg(target_os = "macos")]
+    assert!(
+        reader
+            .diagnostics("macOS")
+            .lines()
+            .any(|line| line == "Backend: Metal")
+    );
     assert!(first.translation.starts_with(progress.translation.as_ref()));
     assert!(
         first.translation.contains('3')
@@ -235,6 +242,15 @@ fn real_translation_and_navigation() {
         &second.translation,
         &wait(&reader, finish).translation
     ));
+    reader.translation_options(true, true);
+    let easy = wait(&reader, finish);
+    assert_eq!(easy.phase, Phase::Ready, "{}", easy.message);
+    assert!(easy.translation.contains("12"), "{}", easy.translation);
+    reader.translation_options(true, false);
+    assert!(std::sync::Arc::ptr_eq(
+        &second.translation,
+        &wait(&reader, finish).translation
+    ));
     reader.close();
     let closed = reader.view(u64::MAX).unwrap();
     assert_eq!(closed.phase, Phase::Idle);
@@ -261,7 +277,10 @@ fn layout_selection_search_and_high_res_tile_rendering() {
     let (m_start, m_end) = layout.find_in_page("sensors", 0, false, false).unwrap();
     assert_eq!(layout.selection_text(m_start, m_end), "sensors");
     let rects = layout.selection_rects(m_start, m_end);
-    assert!(!rects.is_empty(), "expected highlight rects for search match");
+    assert!(
+        !rects.is_empty(),
+        "expected highlight rects for search match"
+    );
     assert!(layout.find_in_page("SENSORS", 0, false, true).is_none());
     assert!(layout.find_in_page("SENSORS", 0, false, false).is_some());
 
