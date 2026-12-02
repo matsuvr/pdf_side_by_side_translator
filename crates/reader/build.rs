@@ -15,12 +15,11 @@ fn main() {
         let manifest = root.join("deps/models.json");
         let catalog: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-        let model = &catalog["macos"];
-        let hex = model["sha256"].as_str().unwrap();
+        let hex = catalog["sha256"].as_str().unwrap();
         assert_eq!(hex.len(), 64);
         let digest: [u8; 32] =
             std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
-        let size = model["bytes"].as_u64().unwrap();
+        let size = catalog["bytes"].as_u64().unwrap();
         fs::write(
             out.join("pfn_model.rs"),
             format!(
@@ -44,7 +43,6 @@ fn main() {
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
     {
-        // The bootstrap validates all keys, bytes and hashes against the pinned catalog.
         let key = row.split('\t').next().unwrap();
         let path = root
             .join(".work/resources/tessdata")

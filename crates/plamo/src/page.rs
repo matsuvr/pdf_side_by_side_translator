@@ -93,7 +93,6 @@ impl Engine {
             if bytes.is_empty() {
                 return Ok(text);
             }
-            // The logits after the last content token can still select EOS.
             if generated == limit {
                 break;
             }

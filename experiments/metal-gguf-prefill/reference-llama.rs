@@ -61,8 +61,6 @@ impl Translator {
             return Err("モデルを読み取れません。".into());
         };
         let stream = Stream(stream);
-        // llama's backend registry is process-wide. Models and contexts belong
-        // exclusively to the inference worker and drop before its stream.
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| unsafe {
             sys::ggml_log_set(Some(quiet), std::ptr::null_mut());

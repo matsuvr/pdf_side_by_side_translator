@@ -394,8 +394,6 @@ impl Config {
         }))
     }
 
-    // GPUI's Present event is emitted after a newly drawn scene is submitted
-    // through the Windows renderer. The paint marks identify the relevant scene.
     async fn present(
         &mut self,
         id: WindowId,

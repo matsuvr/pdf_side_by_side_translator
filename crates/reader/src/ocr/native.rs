@@ -130,7 +130,6 @@ fn matches_script(language: &Language, script: &str) -> bool {
 }
 
 fn detector_language(language: c_int, script: &str) -> Option<usize> {
-    // Only pass a code returned by CLD2. Its tag is a static, NUL-terminated string.
     let tag = unsafe { CStr::from_ptr(CLD2_Tag(language)) }
         .to_str()
         .ok()?;
@@ -291,7 +290,6 @@ fn read_page(
         }
     }
 
-    // The first pass reads the script. Only reliable guesses get a language-specific pass.
     const SCRIPT_MODELS: &[(&str, &str)] = &[
         ("Latin", "script/Latin"),
         ("Cyrillic", "script/Cyrillic"),

@@ -50,7 +50,6 @@ fn inherited_socket() -> io::Result<UnixStream> {
     if kind != libc::SOCK_STREAM {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
-    // The worker entry point owns the descriptor passed in by posix_spawn.
     let socket = unsafe { UnixStream::from_raw_fd(WORKER_FD) };
     if !socket.local_addr()?.is_unnamed() || !socket.peer_addr()?.is_unnamed() {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -156,7 +155,6 @@ struct Worker(Option<libc::pid_t>);
 
 impl Worker {
     fn launch(socket: &UnixStream) -> Result<Self, OcrError> {
-        // A different source descriptor ensures the spawn action also clears close-on-exec.
         let duplicate = if socket.as_raw_fd() == WORKER_FD {
             let fd =
                 unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, WORKER_FD + 1) };
@@ -329,7 +327,6 @@ fn watch_parent(socket: &UnixStream, deadline: Instant, done: &AtomicBool) {
         }
     }
     if !done.load(Ordering::Acquire) {
-        // Exit this worker even if the native recognizer has stopped reporting progress.
         unsafe { libc::_exit(1) };
     }
 }

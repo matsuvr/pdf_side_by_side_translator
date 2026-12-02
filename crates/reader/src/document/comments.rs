@@ -29,7 +29,6 @@ impl Document {
                     _ => return None,
                 };
                 let kind = dict.get::<Name>("Subtype")?;
-                // Popup windows, form widgets and link descriptions are not comments.
                 if !matches!(
                     kind.as_str(),
                     "Text"
@@ -61,7 +60,6 @@ impl Document {
                 if source.is_empty() {
                     return None;
                 }
-                // A reply can have its own sticky-note icon away from the passage it discusses.
                 let parent = dict.get::<Dict>("IRT");
                 let mut rects = parent
                     .as_ref()
@@ -127,7 +125,6 @@ fn decode_text(bytes: &[u8]) -> String {
     } else if let Some(s) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         String::from_utf8_lossy(s).into_owned()
     } else {
-        // PDFDocEncoding differs from Latin-1 in these three ranges (ISO 32000, Annex D).
         const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
         const SPECIAL: [char; 32] = [
             '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’',

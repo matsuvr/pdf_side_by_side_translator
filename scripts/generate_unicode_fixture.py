@@ -35,8 +35,6 @@ def original_font(characters):
         char = characters[index - 1] if index else "?"
         pen = TTGlyphPen(None)
         if char not in (" ", "\u200d", "\u00ad"):
-            # Small original geometric marks distinguish each glyph by bars.
-            # They test PDF mappings, not the appearance of a reading font.
             if char == "\u0301":
                 pen.moveTo((-350, 680)); pen.lineTo((-100, 850)); pen.lineTo((-30, 760)); pen.lineTo((-280, 620)); pen.closePath()
             else:
@@ -55,7 +53,7 @@ def original_font(characters):
                          "version": "Version 1.0"})
     font.setupOS2(sTypoAscender=900, sTypoDescender=-200, usWinAscent=900, usWinDescent=200)
     font.setupPost(); font.setupMaxp()
-    font.font["head"].created = font.font["head"].modified = 2082844800  # fixed 1970-01-01
+    font.font["head"].created = font.font["head"].modified = 2082844800
     font.font.recalcTimestamp = False
     output = io.BytesIO(); font.font.save(output)
     return output.getvalue(), metrics, names

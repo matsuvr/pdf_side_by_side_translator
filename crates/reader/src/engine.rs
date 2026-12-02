@@ -12,8 +12,6 @@ fn original_bundle_path(bundle: &Path) -> Option<PathBuf> {
         url::{CFURL, CFURLRef},
     };
 
-    // This read-only Security SPI has no public SDK header. Resolve it at runtime
-    // so an unavailable symbol cannot prevent the viewer from starting.
     type OriginalPath = unsafe extern "C" fn(CFURLRef, *mut CFErrorRef) -> CFURLRef;
     let url = CFURL::from_path(bundle, true)?;
     unsafe {
@@ -89,8 +87,6 @@ fn open_gguf(path: &Path) -> Result<(plamo3_translate_rs::Engine, ModelInfo), St
     }
     let digest: [u8; 32] = {
         profiling::scope!("Hash GGUF");
-        // This identifies identical model contents in the in-memory translation cache.
-        // Use a small pool so hashing does not occupy every core while the UI draws.
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
         match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
             Ok(pool) => pool.install(|| {

@@ -1,10 +1,9 @@
 --- a/compact_lang_det.cc
 +++ b/compact_lang_det.cc
-@@ -354,6 +354,24 @@
+@@ -354,6 +354,23 @@
    return lang;
  }
  
-+// Expose the checked detector to C callers without C++ enum or vector types.
 +extern "C" int CLD2_DetectChecked(const char *text, int length, int *languages,
 +                                int *shares, int *count, bool *reliable) {
 +  Language guesses[3]{};

@@ -1,10 +1,9 @@
 --- a/capi.cpp
 +++ b/capi.cpp
-@@ -258,6 +258,34 @@
+@@ -258,6 +258,33 @@
                        set_only_non_debug_params != 0, nullptr);
  }
  
-+// Adapt a C callback to FileReader, whose output is a C++ vector.
 +using TessModelReader = const char *(*)(const char *name, size_t *length);
 +static thread_local TessModelReader model_reader = nullptr;
 +

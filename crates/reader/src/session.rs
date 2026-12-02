@@ -54,7 +54,7 @@ pub struct View {
     pub image_id: u64,
     pub png: Arc<[u8]>,
     pub page_size: (f64, f64),
-    pub page: u32, // one-based; zero before a document has opened
+    pub page: u32,
     pub count: u32,
     pub phase: Phase,
     pub source: Arc<str>,
@@ -742,7 +742,6 @@ impl Reader {
         self.refresh_translation(state, false);
     }
     fn refresh_translation(&self, mut state: std::sync::MutexGuard<'_, State>, keep_ready: bool) {
-        // A page still being read will schedule its tasks with the latest settings.
         if matches!(state.view.phase, Phase::Loading | Phase::ReadingImage) {
             return;
         }
@@ -922,8 +921,6 @@ fn read_page(
 ) -> Result<CachedPage, String> {
     let index = (page - 1) as usize;
     let size = doc.page_size(index)?;
-    // The C viewer consumes PNG snapshots. The GPUI canvas drives its own raster worker
-    // and only needs a full-page image here if embedded text requires OCR.
     let viewport = shared.state.lock().unwrap().viewport_events.is_some();
     let mut image = None;
     let mut png = Arc::default();
@@ -985,7 +982,6 @@ fn read_page(
                 ocr_candidates = outcome.candidates.into();
                 ocr_script_detected = outcome.script_detected;
                 if ocr.enabled && ocr.language.is_empty() && outcome.language == "und" {
-                    // Hold translation and ask the user to choose the OCR language.
                     ocr_language = "und".into();
                     ocr_pending_language = true;
                     source = Arc::default();
@@ -1194,7 +1190,6 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
 
                         let mut found: Option<(u32, usize, usize, Vec<PdfRect>)> = None;
 
-                        // 1. Check current page first (continuing from previous hit if any).
                         if let Ok(layout) = doc.layout(start_idx) {
                             let cursor = match continuing {
                                 Some(hit) if backwards => hit.start,
@@ -1210,7 +1205,6 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                             }
                         }
 
-                        // 2. Check other pages in wrap-around order.
                         if found.is_none() {
                             for offset in 1..total {
                                 if shared.search_context(id).is_none() {
@@ -1234,7 +1228,6 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
                             }
                         }
 
-                        // 3. Wrap around on the starting page if we began mid-page.
                         if found.is_none()
                             && continuing.is_some()
                             && let Ok(layout) = doc.layout(start_idx)
@@ -1325,7 +1318,6 @@ fn pdf_loop(shared: Arc<Shared>, rx: Receiver<Request>, tasks: Sender<ToTranslat
             Err(_) => shared.fail(id, "このページを処理できません。".into()),
             _ => {}
         }
-        // The page's embedded comments can be translated even if body extraction or OCR failed.
         if has_page_comments {
             let mut state = shared.state.lock().unwrap();
             if shared.active(id) {
@@ -1486,7 +1478,6 @@ fn translate_with_recovery(
                     complete.push_str(&text);
                 }
                 Err(reason) => {
-                    // Preserve any valid streamed partial translation on failure.
                     return Err(TranslateFailure {
                         partial: complete,
                         reason,

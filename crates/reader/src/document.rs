@@ -282,7 +282,6 @@ impl PageRenderer<'_> {
         {
             return Err("描画領域が不正です。".into());
         }
-        // Keep a single upload bounded even on very large or high-DPI displays.
         let scale = scale.min(4096.0 / rect.width.max(rect.height));
         let w = (rect.width * scale).round().clamp(1., 4096.);
         let h = (rect.height * scale).round().clamp(1., 4096.);
@@ -337,8 +336,6 @@ pub struct RenderedTile {
 impl Document {
     pub fn open(path: &Path, password: &str) -> Result<Self, OpenError> {
         profiling::scope!("PDF open and parse");
-        // Deny concurrent writers on Windows so even a multi-GB sparse file
-        // can be paged directly. On Unix an owned snapshot survives truncation.
         #[cfg(windows)]
         let data = {
             use std::os::windows::fs::OpenOptionsExt;
@@ -428,7 +425,6 @@ impl Document {
         if rw <= 0.0 || rh <= 0.0 {
             return Err("描画領域が空です。".into());
         }
-        // Cap tile raster dimensions to keep memory bounded even at 1600% zoom.
         let mut eff_scale = scale.min(32.0);
         let max_side = 2560.0;
         if rw * eff_scale > max_side {
@@ -832,7 +828,6 @@ fn reading_order_layout(mut glyphs: Vec<Glyph>) -> PageLayout {
         i += 1;
     }
 
-    // Normalize ligatures and filter controls while tracking exact byte offsets.
     let mut normalized = String::with_capacity(raw.len());
     let mut offset_map = vec![0usize; raw.len() + 1];
     for (idx, c) in raw.char_indices() {

@@ -38,15 +38,13 @@ def collect():
         directory = Path(p["manifest_path"]).parent
         files = license_files(directory)
         if p["source"].startswith("git+https://github.com/zed-industries/zed.git"):
-            # On Windows, Git can check out the license symlink as plain text.
             files = [directory.parent.parent / "LICENSE-APACHE"
                      if path.read_text(encoding="utf-8-sig", errors="replace").strip() == "../../LICENSE-APACHE"
                      else path for path in files]
         add(label, files)
     if MAC:
-        from prepare_llama import REV
-        upstream = ROOT / ".work" / ("llama-" + REV)
-        add("llama.cpp / ggml " + REV, [upstream / "LICENSE", *license_files(upstream / "licenses")])
+        from prepare_llama import REV, SOURCE
+        add("llama.cpp / ggml " + REV, [SOURCE / "LICENSE", *license_files(SOURCE / "licenses")])
         add("Apple clang compiler-rt", [ROOT / "licenses/LLVM-compiler-rt.txt"])
     ocr_sources = ROOT / ".work/src"
     add("Tesseract 5.5.0 / tessdata_fast (OCR recognition models)", [ocr_sources / "Tesseract/LICENSE"])

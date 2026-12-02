@@ -1,5 +1,4 @@
 [package]
-# Keep the package name used by existing Windows build and benchmark commands.
 name = "pdf-windows-viewer"
 version = "0.4.2"
 edition = "2024"

@@ -1,7 +1,6 @@
 //! Low-latency spin-barrier thread pool with Windows hybrid P-core pinning.
 //!
-//! Mirrors the scheduling model that keeps decode barriers sub-microsecond and
-//! avoids scheduling worker threads onto Intel E-cores during translation.
+//! Keeps translation workers on Intel P-cores on hybrid systems.
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -88,7 +87,6 @@ mod win_affinity {
             if len == 0 {
                 return topo;
             }
-            // Ensure 8-byte alignment for reading SystemLogicalProcessorInfoExHeader.
             let words = (len as usize + 7) / 8;
             let mut storage = vec![0u64; words];
             let buf = storage.as_mut_ptr() as *mut u8;
@@ -119,9 +117,6 @@ mod win_affinity {
             }
 
             topo.hybrid = min_class < max_class;
-            // Pass 0: first logical processor of each highest-efficiency core
-            // Pass 1: SMT siblings of highest-efficiency cores
-            // Pass 2: lower-efficiency (E) cores
             for pass in 0..3 {
                 for &(eff, mut mask) in &cores {
                     let is_perf = !topo.hybrid || eff == max_class;
@@ -185,13 +180,9 @@ struct CachePadded<T>(T);
 const MAX_INLINE_WORKERS: usize = 64;
 
 struct Shared {
-    // Cache line 0: read-mostly dispatch header (written once by main thread, read by all workers).
     task_line: CachePadded<(AtomicU64, UnsafeCell<Option<WorkFn>>, AtomicUsize, AtomicBool)>,
-    // Separate cache line per worker for lock-free completion signaling (eliminates 15-way lock xadd contention).
     worker_done: [CachePadded<AtomicU64>; MAX_INLINE_WORKERS],
-    // Fallback counter for worker indices >= MAX_INLINE_WORKERS plus panic flag.
     done_line: CachePadded<(AtomicUsize, AtomicBool)>,
-    // Sleep/wake coordination (only touched on idle transitions).
     sleep_line: CachePadded<(AtomicUsize, Mutex<()>, Condvar)>,
 }
 
@@ -373,8 +364,6 @@ impl Pool {
         }
         let _lock = self.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner());
         let trait_obj: &(dyn Fn(usize, usize) + Sync) = &f;
-        // Safety: workers only access work_fn while this function blocks until
-        // done_count reaches nth - 1, strictly before `f` goes out of scope.
         let erased: WorkFn = unsafe { std::mem::transmute(trait_obj) };
         unsafe {
             *self.shared.work_fn().get() = Some(erased);
@@ -393,8 +382,6 @@ impl Pool {
             self.shared.sleep_cv().notify_all();
         }
 
-        // Run slice 0 on the calling thread; catch panic so we always wait for
-        // workers before `f` is dropped.
         let main_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             f(0, nth);
         }));

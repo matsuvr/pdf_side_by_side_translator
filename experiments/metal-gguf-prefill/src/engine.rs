@@ -402,8 +402,6 @@ impl<'a> Session<'a> {
                     ],
                     Some(self.pos as u32),
                 );
-                // K/V above must cover the entire prefix. The final layer's
-                // attention and MLP only feed readout for the last token.
                 let last_layer = i + 1 == e.layers.len();
                 if last_layer && !readout {
                     break;
@@ -466,8 +464,6 @@ mod tests {
     fn packed_decode_and_padded_prefill_match_independent_scalar_dot_products() -> Result<()> {
         let gpu = Gpu::open()?;
         let (rows, cols) = (2304, 1536);
-        // Build canonical GGUF Q4_K blocks. Each 32-value group has a
-        // scale and minimum of 1, multiplied by the two FP16 block factors.
         let code = |index: usize| ((index / 251 + index % 29) % 16) as u8;
         let mut blocks = vec![0u8; rows * cols / 256 * 144];
         for (block_index, block) in blocks.chunks_exact_mut(144).enumerate() {
@@ -541,8 +537,6 @@ mod tests {
         let q: Vec<f32> = (0..n * 2048)
             .map(|i| ((i * 13 % 97) as f32 - 48.) / 50.)
             .collect();
-        // The earliest keys have distinctive values so a shift of the
-        // left boundary is observable even in a two-thousand-token window.
         let k: Vec<f16> = (0..(start + n) * 128)
             .map(|i| f16::from_f32(((i * 17 % 127) as f32 - 63.) / 48.))
             .collect();

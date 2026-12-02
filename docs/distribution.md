@@ -8,7 +8,7 @@ python scripts/package.py --windows-installer --model-file G:\Models\plamo-3-tra
 
 WindowsのZIP版だけを作る場合は `--windows-installer` を省略します。Macでは `python3 scripts/package.py --model-file <モデルへのパス>` を実行します。
 
-コミット済みソースからビルドし、同梱モデルのSHA-256を照合します。Windowsの両形式には、同じビューワーの実行ファイル、`pdf_ocr.dll`、公式GGUFが入ります。MacのZIPにはアプリバンドルとMetal用モデルが入ります。
+コミット済みソースからビルドし、同梱モデルのSHA-256を照合します。Windowsの両形式には、同じビューワーの実行ファイル、`pdf_ocr.dll`、公式GGUFが入ります。MacのZIPにはアプリバンドルと同じ公式GGUFが入ります。
 
 配布物にはモデルの契約書、日本語の使い方、アプリと依存ライブラリのライセンス、ビルド元コミットを含めます。
 

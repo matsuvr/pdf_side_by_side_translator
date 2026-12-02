@@ -8,8 +8,7 @@ description = "CPU-only PLaMo 3 Translate 0.8B Q4_K_M GGUF inference"
 crate-type = ["rlib"]
 
 [features]
-force-avx2 = [] # developer test: exercise the path without AVX512
+force-avx2 = []
 
 [dependencies]
 profiling.workspace = true
-serde_json = "1"

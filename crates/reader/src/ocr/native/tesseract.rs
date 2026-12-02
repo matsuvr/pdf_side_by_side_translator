@@ -5,7 +5,6 @@ use std::{
     time::Instant,
 };
 
-// The subset of Tesseract 5.5.0's capi.h used for in-memory recognition.
 #[repr(C)]
 struct TessBaseApi {
     _opaque: [u8; 0],
@@ -67,7 +66,6 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" fn read_bundled_model(name: *const c_char, length: *mut usize) -> *const c_char {
-    // Tesseract lends a NUL-terminated model path and a writable length field.
     let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
         return ptr::null();
     };
@@ -89,7 +87,6 @@ struct Engine(NonNull<TessBaseApi>);
 
 impl Engine {
     fn new(model: &CStr, mode: EngineMode) -> Option<Self> {
-        // The opaque handle is owned by this guard even if initialization fails.
         let engine = Self(NonNull::new(unsafe { TessBaseAPICreate() })?);
         let status = unsafe {
             TessBaseAPIInitWithModelReader(
@@ -107,7 +104,6 @@ impl Engine {
         if loaded.is_null() {
             return false;
         }
-        // The returned array owns null-terminated strings and ends in a null pointer.
         let mut languages = Vec::new();
         let mut cursor = loaded;
         unsafe {
@@ -126,7 +122,6 @@ impl Engine {
     }
 
     fn set_image(&mut self, page: &GrayPage<'_>) {
-        // Tesseract copies the validated grayscale buffer into its own Pix.
         unsafe {
             TessBaseAPISetImage(
                 self.0.as_ptr(),
@@ -180,7 +175,6 @@ pub(super) fn page_script(page: &GrayPage<'_>) -> Option<String> {
     if detected == 0 || script.is_null() {
         return None;
     }
-    // In the pinned implementation, the name is borrowed from the engine's UNICHARSET.
     let name = unsafe { CStr::from_ptr(script) }.to_str().ok()?;
     if confidence < if name == "Han" { 0.2 } else { 1.0 } {
         return None;
@@ -207,7 +201,6 @@ pub(super) fn recognize<F: Fn() -> bool>(
     }
 
     unsafe extern "C" fn check_cancel<F: Fn() -> bool>(context: *mut c_void, _: c_int) -> bool {
-        // Recognize calls this synchronously while the bridge is alive.
         let bridge = unsafe { &mut *context.cast::<CancelBridge<'_, F>>() };
         bridge.tripped |= (bridge.check)();
         bridge.tripped

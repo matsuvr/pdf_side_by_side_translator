@@ -2,10 +2,9 @@
 //! and Cauchy-Schwarz branch-and-bound pruning.
 //!
 //! Every Q6_K weight `q6 in 0..63` is split losslessly into:
-//! - Plane A (4-bit MSB `q_hi = q6 >> 2`, 94.2 MB): streamed across all tiles.
-//! - Plane B (2-bit LSB `q_lo = q6 & 3`, 41.3 MB): accessed ONLY for tiles whose
-//!   exact Cauchy-Schwarz upper bound `approx + ||e4||_2 * ||x_q8||_2 >= best_exact`
-//!   (~0.25% of rows!).
+//! - Plane A (4-bit MSB `q_hi = q6 >> 2`): streamed across all tiles.
+//! - Plane B (2-bit LSB `q_lo = q6 & 3`): accessed ONLY for tiles whose
+//!   exact Cauchy-Schwarz upper bound `approx + ||e4||_2 * ||x_q8||_2 >= best_exact`.
 //!
 //! Algebraic identity: `q6 - 32 = (4 * q_hi - 30.5) + (q_lo - 1.5)`.
 //! Because `|true_q6(r) - approx_4bit(r)| <= ||e4_r||_2 * ||x_q8||_2` holds for
@@ -16,19 +15,19 @@ use crate::pool::Pool;
 use crate::quant::{Q8, f16, unpack_q6_block};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-const BLOCKS: usize = 6; // 1536 / 256
-const TB_HI: usize = 1168; // 16 (d f16) + 128 (scales i8) + 1024 (4-bit MSB q_hi)
-const TB_LO: usize = 512; // 16 * 32 (2-bit LSB q_lo)
-const TILE_HI_BYTES: usize = BLOCKS * TB_HI; // 7008 bytes / 8 rows
-const TILE_LO_BYTES: usize = BLOCKS * TB_LO; // 3072 bytes / 8 rows
-const SLACK: f32 = 1e-2; // FP32 rounding safety margin for Cauchy-Schwarz bound
+const BLOCKS: usize = 6;
+const TB_HI: usize = 1168;
+const TB_LO: usize = 512;
+const TILE_HI_BYTES: usize = BLOCKS * TB_HI;
+const TILE_LO_BYTES: usize = BLOCKS * TB_LO;
+const SLACK: f32 = 1e-2;
 
 pub(crate) struct ExactOutputHead {
     n: usize,
     m: usize,
-    hi: Vec<u8>,       // (m / 8) * TILE_HI_BYTES (~94.2 MB)
-    lo: Vec<u8>,       // (m / 8) * TILE_LO_BYTES (~41.3 MB)
-    e4_norm: Vec<f32>, // m (~430 KB, L2-resident exact residual L2 norms)
+    hi: Vec<u8>,
+    lo: Vec<u8>,
+    e4_norm: Vec<f32>,
     hint_tiles: [AtomicUsize; 4],
 }
 
@@ -122,7 +121,6 @@ impl ExactOutputHead {
                         }
                     }
                     for r in 0..W {
-                        // Round up slightly so the Cauchy-Schwarz bound is strictly conservative.
                         unsafe {
                             *norm_ptr.add(tile * W + r) = (sq[r].sqrt() * 1.0001) as f32;
                         }
@@ -169,8 +167,6 @@ impl ExactOutputHead {
         let n_tiles = self.m / W;
         let nth = pool.decode_threads().min(n_tiles).min(256).max(1);
 
-        // Warm-start global_best from recent winning tiles (exact Q6_K, <2us)
-        // so Cauchy-Schwarz pruning is tight from tile 0 across all threads.
         let mut init_scores = [0.0f32; W];
         let mut init_best = f32::NEG_INFINITY;
         for h in &self.hint_tiles {
@@ -460,7 +456,7 @@ macro_rules! def_exact_split_vnni {
         unsafe fn $exact1_fn(th: &[u8], tl: &[u8], q: &[Q8], out: &mut [f32; W]) {
             use std::arch::x86_64::*;
             unsafe {
-                let mask_hi = _mm256_set1_epi8(0x3C); // (0..15) << 2
+                let mask_hi = _mm256_set1_epi8(0x3C);
                 let mask_lo = _mm256_set1_epi8(0x03);
                 let mut acc = _mm256_setzero_ps();
                 for b in 0..BLOCKS {
@@ -635,8 +631,6 @@ macro_rules! def_exact_split_vnni {
                             sum_d0 = _mm256_add_epi32(sum_d0, _mm256_mullo_epi32(_mm256_add_epi32(d0a, d0b), sc0));
                             sum_d1 = _mm256_add_epi32(sum_d1, _mm256_mullo_epi32(_mm256_add_epi32(d1a, d1b), sc1));
                         }
-                        // Compute sum_g(sc[g] * x.sums[g]) over L1-hot scale table via 8 vpmaddwd
-                        // using vpmovsxbw on interleaved i8 scale pairs (3x fewer instructions).
                         let mut sum_s0 = _mm256_setzero_si256();
                         let mut sum_s1 = _mm256_setzero_si256();
                         for p in 0..8 {
@@ -663,7 +657,6 @@ macro_rules! def_exact_split_vnni {
                     let e1 = _mm256_loadu_ps(e4_norm.as_ptr().add((t + 1) * W));
                     let ub0 = _mm256_fmadd_ps(e0, v_xnorm, acc0);
                     let ub1 = _mm256_fmadd_ps(e1, v_xnorm, acc1);
-                    // Use _CMP_NLT_UQ (unordered or >=) so NaN always triggers exact check!
                     if _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_NLT_UQ>(ub0, v_thresh)) != 0 {
                         if verify_tile(t, &mut best_score, &mut best_id, &mut thresh, &mut v_thresh) {
                             return (best_score, best_id, true);
@@ -847,7 +840,6 @@ unsafe fn scan_argmax_fma(
                     let a3 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(12).cast::<i32>()));
                     let n61 = _mm256_set1_epi32(x.neg61_sums[g]);
 
-                    // 4 * maddubs(0..15, -128..127) has max |sum| = 15360 <= 32767 (zero i16 overflow!).
                     let p0 = w0.add(144 + g * 64);
                     let h01_0 = _mm256_loadu_si256(p0.cast());
                     let h23_0 = _mm256_loadu_si256(p0.add(32).cast());

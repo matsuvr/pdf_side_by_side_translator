@@ -6,6 +6,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / ".work"
 REV = "8d60873dfb8619f2b5ed31adfbab07cccb40db5c"
+SOURCE = WORK / ("llama-" + REV)
 
 
 def run(*args, cwd=ROOT):
@@ -13,7 +14,7 @@ def run(*args, cwd=ROOT):
 
 
 def prepare():
-    source = WORK / ("llama-" + REV)
+    source = SOURCE
     build = WORK / ("llama-build-" + REV)
     source.mkdir(parents=True, exist_ok=True)
     if not (source / ".git").is_dir():

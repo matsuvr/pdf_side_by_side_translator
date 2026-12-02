@@ -1,6 +1,6 @@
 --- a/blread.cpp
 +++ b/blread.cpp
-@@ -33,36 +33,9 @@
+@@ -33,36 +33,8 @@
   * Read a whole unlv zone file to make a list of blocks.
   **********************************************************************/
  
@@ -34,7 +34,6 @@
 -  }
 -  tprintf("UZN file %s loaded.\n", name.c_str());
 -  return true;
-+// In-memory inputs have no companion zone file.
 +bool read_unlv_file(std::string &, int32_t, int32_t, BLOCK_LIST *) {
 +  return false;
  }

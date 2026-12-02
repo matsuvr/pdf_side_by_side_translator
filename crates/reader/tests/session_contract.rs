@@ -1,6 +1,3 @@
-// Compile the reader's actual request, cache and publication code against
-// deterministic PDF, OCR and model inputs. The C ABI replay uses the native
-// providers; here we can force failures and a raster above the cache budget.
 mod session {
     include!("../src/session.rs");
 
@@ -463,7 +460,7 @@ fn comment_only_translation_survives_body_failure_and_obeys_reader_settings() {
     reader.translation_options(false, false);
     reader.open("comments".into(), String::new());
     let view = settled(&reader);
-    assert_eq!(view.phase, Phase::Error); // the blank page has no OCR result
+    assert_eq!(view.phase, Phase::Error);
     assert_eq!(view.comments.len(), 2);
     assert!(view.comments.iter().all(|c| c.phase == Phase::Paused));
     reader.translation_options(true, false);

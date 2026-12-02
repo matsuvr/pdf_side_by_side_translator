@@ -154,7 +154,6 @@ impl Viewer {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, e: &MouseDownEvent, window, cx| {
-                            // Page navigation may have arrived since this row was painted.
                             let Some(row) = v
                                 .view
                                 .comments

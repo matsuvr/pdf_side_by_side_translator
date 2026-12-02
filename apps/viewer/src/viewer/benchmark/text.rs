@@ -20,8 +20,6 @@ impl Config {
             .map_err(|e| e.to_string())?;
         let scan_ready = self.ocr_ready(window, cx, clock).await?;
 
-        // Enable image reading through the normal control, then select English
-        // on the same page. Default, explicit Auto, and English use distinct keys.
         let auto_started = window
             .update(cx, |viewer, window, cx| {
                 PAINT_MARKS.with_borrow_mut(|marks| marks.as_mut().unwrap().ocr = None);

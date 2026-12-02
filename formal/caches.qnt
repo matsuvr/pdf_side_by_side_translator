@@ -1,6 +1,4 @@
 module caches {
-  // Entries are ordered oldest to newest. A key's final digit determines its
-  // cost. Small examples exercise count pressure, byte pressure and oversize.
   pure def cost(k: int): int = if (k % 10 <= 2) 1 else k % 10
   pure def fits(xs: List[int]): bool =
     xs.length() <= 2 and xs.foldl(0, (total, k) => total + cost(k)) <= 3
@@ -8,7 +6,6 @@ module caches {
   pure def admit(xs: List[int], k: int): List[int] = {
     if (cost(k) > 3) xs else {
       val touched = xs.select(x => x != k).append(k)
-      // Remove the shortest oldest prefix necessary to meet both limits.
       val cuts = 0.to(touched.length()).filter(i => fits(touched.slice(i, touched.length())))
       val cut = cuts.fold(touched.length(), (a, b) => if (a < b) a else b)
       touched.slice(cut, touched.length())
@@ -18,14 +15,13 @@ module caches {
     xs.indices().forall(i => xs.indices().forall(j => i == j or xs[i] != xs[j]))
 
   var doc: int
-  var recent: List[int]  // (document,page) identifies raster and effective source
-  var priorPages: List[int]  // witness for an attempted oversize insertion
-  var translations: List[int]  // exact source identity, with a fixed model/style
-  var shown: int         // source identity carried by the completed translation
+  var recent: List[int]
+  var priorPages: List[int]
+  var translations: List[int]
+  var shown: int
   var pageKey: int
   var inferred: bool
   var wasResident: bool
-  // Page 24 has an oversize raster but the same short text as page 21.
   pure def source(k: int): int = if (k % 10 == 1 or k == 24) 1 else k
   action init = all {
     doc' = 0, recent' = [], priorPages' = [], translations' = [], shown' = 0,
@@ -37,7 +33,6 @@ module caches {
   }
   action readPage(p: int, success: bool): bool = {
     val k = doc * 10 + p
-    // pdf_loop indexes recent by page alone, relying on clear() on Open.
     val matches = recent.select(x => x % 10 == p)
     val raster = if (matches.length() == 0) k else matches[0]
     val input = source(raster)
@@ -52,7 +47,7 @@ module caches {
     }
   }
   action step = any {
-    nondet d = Set(0, 1, 2).oneOf()  // 0 drops the session
+    nondet d = Set(0, 1, 2).oneOf()
     openDoc(d),
     nondet p = 1.to(4).oneOf()
     nondet success = Bool.oneOf()

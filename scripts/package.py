@@ -10,8 +10,8 @@ import sys
 import tempfile
 import time
 import zipfile
-from build import MAC, ROOT, TARGET, PRODUCT, EXE, build, copy_model, model_spec, stage_reader_files, run
-from common import sha256
+from build import MAC, ROOT, TARGET, PRODUCT, EXE, build, copy_model, stage_reader_files, run
+from common import model_spec, sha256
 
 
 def verify_windows_startup(restored):
@@ -57,7 +57,7 @@ def verify_windows_startup(restored):
             user32.EnumWindows(find_main_window, 0)
             if hwnd is not None:
                 elapsed = time.monotonic() - started
-                if not user32.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+                if not user32.PostMessageW(hwnd, 0x0010, 0, 0):
                     raise ctypes.WinError(ctypes.get_last_error())
                 if process.wait(timeout=10) != 0:
                     raise RuntimeError("Extracted Windows viewer failed during shutdown")

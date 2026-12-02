@@ -1,10 +1,6 @@
-#[cfg(feature = "reference")]
-mod reference {
-    include!("../metal-q4/reference/llama-build.rs");
-    pub fn prepare() {
-        main()
-    }
-}
+#[cfg(all(feature = "reference", target_os = "macos"))]
+#[path = "../../scripts/llama-build.rs"]
+mod llama_build;
 #[path = "src/kernels.rs"]
 mod kernels;
 use cubecl::{Compiler, CubeKernel, frontend::BufferCompilationArg, prelude::*};
@@ -64,8 +60,6 @@ fn run_metal_tool(tool: &str, args: &[&str], inputs: &[PathBuf], output: &Path) 
     panic!("Metal {tool} failed for {}", output.display());
 }
 
-// Describe the fixed Apple7 kernel contract while building. This generates
-// the same code on each build machine, without opening a Metal device.
 fn apple_gpu() -> DeviceProperties {
     use cubecl::ir::{
         DeviceIdentity, FloatKind, HardwareProperties, IntKind, MemoryDeviceProperties, UIntKind,
@@ -118,8 +112,8 @@ fn apple_gpu() -> DeviceProperties {
 }
 
 fn main() {
-    #[cfg(feature = "reference")]
-    reference::prepare();
+    #[cfg(all(feature = "reference", target_os = "macos"))]
+    llama_build::link();
     println!("cargo:rerun-if-changed=src/kernels.rs");
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let device = std::sync::Arc::new(apple_gpu());

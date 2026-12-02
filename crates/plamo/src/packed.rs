@@ -13,8 +13,8 @@ use crate::pool::Pool;
 use crate::quant::{Q8, f16, sm, unpack_q6_block};
 
 pub(crate) const W: usize = 8;
-pub(crate) const TB4: usize = 1152; // 16 (d f16) + 16 (dmin f16) + 96 (packed 6-bit s/m) + 1024 (qs)
-pub(crate) const TB6: usize = 1680; // 16 (d f16) + 128 (scales i8) + 16 * 96 (ql01, ql23, qh)
+pub(crate) const TB4: usize = 1152;
+pub(crate) const TB6: usize = 1680;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Isa {
@@ -65,15 +65,12 @@ pub struct PackedMatrix {
 
 #[inline(always)]
 pub(crate) fn pack_q4_row_into_tile(raw_blk: &[u8], tile_blk: &mut [u8], r: usize) {
-    // Copy raw f16 d and dmin directly (zero f16 decoding at startup).
     tile_blk[r * 2..r * 2 + 2].copy_from_slice(&raw_blk[0..2]);
     tile_blk[16 + r * 2..16 + r * 2 + 2].copy_from_slice(&raw_blk[2..4]);
-    // Transpose the 12 raw packed 6-bit scale/min bytes across the 8 rows.
     let sc = &raw_blk[4..16];
     for j in 0..12 {
         tile_blk[32 + j * 8 + r] = sc[j];
     }
-    // Transpose 128 qs bytes in 4-byte quads across the 8 rows.
     let qs = &raw_blk[16..144];
     for k in 0..32 {
         let dst_off = 128 + k * 32 + r * 4;
@@ -88,7 +85,6 @@ pub(crate) fn pack_q6_row_into_tile(
     r: usize,
     q_scratch: &mut [u8; 256],
 ) -> f32 {
-    // Copy raw f16 d directly.
     tile_blk[r * 2..r * 2 + 2].copy_from_slice(&raw_blk[208..210]);
     for g in 0..16 {
         tile_blk[16 + g * 8 + r] = raw_blk[192 + g];
@@ -340,9 +336,6 @@ impl PackedMatrix {
     }
 }
 
-// ============================================================================
-// Scalar fallbacks
-// ============================================================================
 
 fn q4_scalar_range(
     data: &[u8],
@@ -452,9 +445,6 @@ fn q6_scalar_range(
     }
 }
 
-// ============================================================================
-// Helpers for Q4_K packed 6-bit scale/min unpacking and madd_epi16 min dots
-// ============================================================================
 
 /// Unpack scales `s[0..8]` as 8 i32 vectors from the 96-byte transposed scale table at `w + 32`.
 #[cfg(target_arch = "x86_64")]
@@ -561,9 +551,6 @@ unsafe fn load_f16x8_fallback(ptr: *const u8) -> std::arch::x86_64::__m256 {
     }
 }
 
-// ============================================================================
-// x86_64 SIMD kernels: Q4_K (Decode 2-tile unrolled & Prefill 8/4/1-token)
-// ============================================================================
 
 #[cfg(target_arch = "x86_64")]
 macro_rules! def_q4_vnni_kernels {
@@ -1289,9 +1276,6 @@ unsafe fn q4_many_avx2(
     }
 }
 
-// ============================================================================
-// x86_64 SIMD kernels: Q6_K compact 6-bit (Decode 2-tile, Readout, Prefill 8/4/1)
-// ============================================================================
 
 #[cfg(target_arch = "x86_64")]
 macro_rules! def_q6_vnni_kernels {
@@ -1344,7 +1328,6 @@ macro_rules! def_q6_vnni_kernels {
                         let a2 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(8).cast::<i32>()));
                         let a3 = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(12).cast::<i32>()));
 
-                        // Tile 0: 2 parallel VNNI chains, peak 14 YMMs (zero register spills)
                         let p0 = w0.add(144 + g * 96);
                         let ql01_0 = _mm256_loadu_si256(p0.cast());
                         let qh_0 = _mm256_loadu_si256(p0.add(64).cast());
@@ -1381,7 +1364,6 @@ macro_rules! def_q6_vnni_kernels {
                         let sc0 = _mm256_cvtepi8_epi32(_mm_loadl_epi64(w0.add(16 + g * 8).cast()));
                         sum0 = _mm256_add_epi32(sum0, _mm256_mullo_epi32(_mm256_add_epi32(d0a, d0b), sc0));
 
-                        // Tile 1: 2 parallel VNNI chains, reuses a0..a3 + bias
                         let p1 = w1.add(144 + g * 96);
                         let ql01_1 = _mm256_loadu_si256(p1.cast());
                         let qh_1 = _mm256_loadu_si256(p1.add(64).cast());

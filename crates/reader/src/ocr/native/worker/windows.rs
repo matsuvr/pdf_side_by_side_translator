@@ -108,7 +108,6 @@ fn launch_worker(mapping: &OwnedHandle, job: &OwnedHandle) -> Result<OwnedHandle
         (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &mapping),
         (PROC_THREAD_ATTRIBUTE_JOB_LIST, &job),
     ] {
-        // Win32 borrows these two handle values for the lifetime of the list.
         if unsafe {
             UpdateProcThreadAttribute(
                 attributes.list,
@@ -187,7 +186,6 @@ pub(in crate::ocr::native) fn read(
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mapping = Mapping::new(handle.as_raw_handle())?;
     let shared = mapping.page();
-    // The parent owns the mapping contents until the worker starts.
     unsafe {
         (&raw mut (*shared).request).write(WorkerRequest::new(page, language));
         ptr::copy_nonoverlapping(
@@ -235,7 +233,6 @@ pub(in crate::ocr::native) fn read(
     if status != 0 {
         return Err(error(FAILED));
     }
-    // Process exit synchronizes the reply, and the mapping still owns the bytes.
     let reply = unsafe { (&raw const (*shared).reply).read() };
     let mut text = vec![0; reply.text_len()?];
     unsafe {
@@ -268,9 +265,7 @@ pub(in crate::ocr::native) fn run(argument: &str) -> Result<(), OcrError> {
     {
         return Err(error(FAILED));
     }
-    // Adopt the inherited handle only after validating its mapping.
     let _handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    // Copy from the IPC mapping before lending pixels to the recognizer.
     let request = unsafe { (&raw const (*shared).request).read() };
     let mut pixels = vec![0; request.pixel_count()?];
     unsafe {

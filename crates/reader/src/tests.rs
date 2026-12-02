@@ -291,7 +291,6 @@ fn layout_selection_search_and_high_res_tile_rendering() {
 
 #[test]
 fn viewport_region_uses_pdf_coordinates_for_all_four_turns() {
-    // The fixture's blue image begins at (100, 92) in top-left page coordinates.
     let document = open("P08-image.pdf");
     let renderer = document.renderer();
     let region = crate::PdfRect {

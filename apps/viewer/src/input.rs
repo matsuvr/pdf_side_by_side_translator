@@ -1,4 +1,3 @@
-// Single-line input adapted from the Apache-2.0 GPUI 0.2.2 input example.
 use gpui::*;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;

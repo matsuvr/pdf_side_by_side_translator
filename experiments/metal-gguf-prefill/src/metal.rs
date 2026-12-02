@@ -65,8 +65,6 @@ impl Gpu {
         Ok(state)
     }
     pub fn upload(&self, bytes: &[u8]) -> Result<Buffer> {
-        // Metal copies the entire slice before returning. Shared storage is
-        // CPU-visible on Apple Silicon and remains owned by the Metal buffer.
         let ptr = NonNull::from(bytes).cast();
         Ok(Buffer(
             unsafe {
@@ -95,7 +93,6 @@ impl Gpu {
             let encoder = command
                 .computeCommandEncoder()
                 .context("Metal encoder unavailable")?;
-            // The default serial encoder enforces all producer/consumer dependencies.
             record(&Commands(encoder.clone()));
             encoder.endEncoding();
             command.commit();
@@ -122,8 +119,6 @@ impl Buffer {
         }
     }
 
-    // Only called after the submitting command has completed, with exclusive
-    // access to this translation session. Each buffer was allocated at offset zero.
     pub fn read_scores(&self) -> Vec<f32> {
         let ptr = self.0.contents().cast::<f32>();
         unsafe { std::slice::from_raw_parts(ptr.as_ptr(), self.0.length() / 4) }.to_vec()
@@ -153,7 +148,6 @@ impl Commands {
     ) {
         self.0.setComputePipelineState(pipeline);
         for (i, b) in buffers.iter().enumerate() {
-            // Bindings follow the argument order of the generated kernel.
             unsafe {
                 self.0.setBuffer_offset_atIndex(
                     Some(&b.0),
@@ -162,9 +156,6 @@ impl Commands {
                 );
             }
         }
-        // CubeCL groups scalar arguments into an 8-byte-aligned info block.
-        // The fixed-grid kernels compute all addresses from validated model
-        // dimensions and never index variable tensor metadata.
         let mut info = [0u32; 10];
         info[0] = scalar.unwrap_or(0);
         unsafe {

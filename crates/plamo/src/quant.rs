@@ -190,7 +190,6 @@ impl Q8 {
                 *out = Self::default();
                 return;
             }
-            // Find the first lane with |v| == absmax to match Q8::scalar_into bit-for-bit.
             let v_absmax = _mm256_set1_ps(absmax);
             let mut max = absmax;
             for i in (0..256).step_by(8) {

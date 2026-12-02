@@ -19,11 +19,24 @@ class Bytes(c.Structure):
         return c.string_at(self.data, self.length)
 
 
+class Rect(c.Structure):
+    _fields_ = [(field, c.c_double) for field in ("x", "y", "width", "height")]
+
+
+class Rects(c.Structure):
+    _fields_ = [("data", c.POINTER(Rect)), ("length", c.c_size_t)]
+
+
 class View(c.Structure):
     _fields_ = [("revision", c.c_uint64), ("image_id", c.c_uint64),
+                ("tile_id", c.c_uint64), ("search_hit_id", c.c_uint64),
                 ("page", c.c_uint32), ("count", c.c_uint32), ("phase", c.c_uint32),
-                ("source", Bytes), ("translation", Bytes), ("message", Bytes), ("png", Bytes),
-                ("page_width", c.c_double), ("page_height", c.c_double), ("ocr_language", Bytes)]
+                ("ocr_flags", c.c_uint32),
+                ("source", Bytes), ("translation", Bytes), ("message", Bytes),
+                ("png", Bytes), ("tile_png", Bytes),
+                ("page_width", c.c_double), ("page_height", c.c_double),
+                ("tile_rect", Rect), ("ocr_language", Bytes),
+                ("ocr_candidates", Bytes), ("search_rects", Rects)]
 
 
 def bind(filename):
@@ -33,7 +46,7 @@ def bind(filename):
         ("reader_new", ptr, []), ("reader_free", None, [ptr]),
         ("reader_open", None, [ptr, string, string]), ("reader_find", None, [ptr, string]),
         ("reader_page", None, [ptr, c.c_uint32]), ("reader_snapshot_free", None, [ptr]),
-        ("reader_poll", ptr, [ptr, c.c_uint64, c.c_uint64, c.POINTER(View)]),
+        ("reader_poll", ptr, [ptr, c.c_uint64, c.c_uint64, c.c_uint64, c.POINTER(View)]),
     ]:
         fn = getattr(lib, name)
         fn.restype, fn.argtypes = result, args
@@ -56,9 +69,8 @@ def check_view(view, expected):
             assert marker in source, (marker, source)
             assert view.phase in (READY, ERROR)
             if view.phase == ERROR:
-                # reader_new resolves the bundled model beside the test host.
                 assert "アプリと同じフォルダーに" in view.message.value().decode("utf-8")
-        else:  # Blank fixture page. System OCR can be unavailable.
+        else:
             assert not source and view.phase in (EMPTY, ERROR)
         assert bool(translation.strip()) == (view.phase == READY)
 
@@ -93,7 +105,7 @@ def replay_trace(lib, trace, inputs):
                 deadline = time.monotonic() + 120
                 while time.monotonic() < deadline:
                     candidate = View()
-                    new = lib.reader_poll(reader, after, 0, c.byref(candidate))
+                    new = lib.reader_poll(reader, after, 0, 0, c.byref(candidate))
                     if new:
                         try:
                             if state["searchMiss"]:
@@ -105,7 +117,6 @@ def replay_trace(lib, trace, inputs):
                                     "search miss replaced the translation")
                             after = candidate.revision
                             if candidate.phase not in (LOADING, READING_IMAGE, TRANSLATING):
-                                # Previous snapshot remains readable across publication.
                                 assert view.source.value() == old_source
                                 lib.reader_snapshot_free(snapshot)
                                 snapshot, view = new, candidate
@@ -120,8 +131,8 @@ def replay_trace(lib, trace, inputs):
 
             check_view(view, state["v"])
             probe = View()
-            assert not lib.reader_poll(reader, view.revision, view.image_id, c.byref(probe))
-            same_image = lib.reader_poll(reader, 2**64 - 1, view.image_id, c.byref(probe))
+            assert not lib.reader_poll(reader, view.revision, view.image_id, view.tile_id, c.byref(probe))
+            same_image = lib.reader_poll(reader, 2**64 - 1, view.image_id, view.tile_id, c.byref(probe))
             try:
                 assert same_image and probe.revision == view.revision and probe.png.length == 0
             finally:

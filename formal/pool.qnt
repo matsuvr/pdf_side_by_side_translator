@@ -1,6 +1,4 @@
 module pool {
-  // Worker 0 runs on the caller. Workers 1 and 2 can miss dispatches or
-  // pause after acquiring a packed (generation,width) and before using it.
   pure val workers = Set(1, 2)
   type Pool = { live: bool, width: int, unseen: Set[int], captured: int -> int,
                 running: Set[int], finished: Set[int], count: int, callerDone: bool,
@@ -56,8 +54,6 @@ module pool {
   invariant joined = s.returned != "none" implies
     (s.callerDone and s.finished == workers.filter(i => i < s.width) and
      ((s.returned == "panic") == s.panicked))
-  // During a dispatch the finite worker phases only advance. Weak fairness
-  // rules out an infinite stutter while a runnable step is continuously enabled.
   temporal dispatchReturns = step.weakFair(s) implies s.live.leadsTo(not(s.live))
 
   run lateInactiveWorkerTest = init.then(dispatch(2)).then(acquire(2))

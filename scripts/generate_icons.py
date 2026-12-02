@@ -12,7 +12,6 @@ def rounded(x,y,l,t,r,b,radius):
 def color(x,y):
     if not rounded(x,y,0.03,0.03,0.97,0.97,0.19):return (0,0,0,0)
     base=(31,63,97,255)
-    # Offset white/teal pages and their original text strokes.
     if rounded(x,y,0.17,0.19,0.51,0.76,0.045):base=(247,249,249,255)
     if rounded(x,y,0.47,0.27,0.82,0.84,0.045):base=(89,201,185,255)
     for top in (0.31,0.41,0.51,0.61):

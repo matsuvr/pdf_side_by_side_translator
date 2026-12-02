@@ -18,8 +18,6 @@ fn configure_defaults() {
         NSArgumentDomain, NSDictionary, NSMutableDictionary, NSNumber, NSString, NSUserDefaults,
         ns_string,
     };
-    // AppKit's open panel records its last directory and window geometry in the
-    // app's defaults. Make CFPreferences read-only before AppKit starts.
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn _CFPrefsSetReadOnly(flag: u8);
@@ -31,8 +29,6 @@ fn configure_defaults() {
         &[ns_string!("NSAutoFillHeuristicControllerEnabled"), ns_string!("ApplePersistence")],
         &[&off, &off],
     );
-    // Keep AppKit window restoration and GPUI autofill preferences process-local.
-    // Preserve the other launch arguments while taking precedence over saved defaults.
     unsafe {
         let args = NSMutableDictionary::new();
         args.addEntriesFromDictionary(&defaults.volatileDomainForName(NSArgumentDomain));

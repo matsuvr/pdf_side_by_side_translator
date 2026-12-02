@@ -34,7 +34,6 @@ impl Request {
         }
         let (x0, y0) = position.to_pdf(bounds.origin);
         let (x1, y1) = position.to_pdf(bounds.bottom_right());
-        // Snap to blocks of device pixels so short pans can reuse the uploaded region.
         let span = |a: f64, b: f64, limit: f32| {
             let block = 128. / scale;
             let lo = ((a.min(b) / block).floor() * block).clamp(0., limit.into());
@@ -60,7 +59,6 @@ impl Request {
         profiling::scope!("PDF raster and BGRA conversion");
         let mut raw =
             renderer.render((self.page - 1) as usize, self.rect, self.scale, self.angle)?;
-        // GPUI uploads BGRA. Transfer ownership of the raster buffer into its frame.
         for pixel in raw.rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
@@ -174,7 +172,6 @@ impl Frames {
             if let Some(i) = self.images.iter().position(|(key, _)| *key == request) {
                 let hit = self.images.remove(i).unwrap();
                 self.images.push_front(hit);
-                // A cache hit can also supersede a miss still waiting for the worker.
                 if !jobs.is_empty() {
                     let _ = jobs.force_send(None);
                 }
@@ -182,7 +179,6 @@ impl Frames {
                 self.error = Some("描画処理が停止しました。".into());
             }
         }
-        // Keep the same page visible under the new projection until its sharper raster arrives.
         self.images
             .iter()
             .find(|(key, _)| key.page == request.page && key.angle == request.angle)

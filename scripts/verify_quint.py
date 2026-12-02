@@ -14,9 +14,11 @@ CLI = FORMAL / "node_modules/@informalsystems/quint/dist/src/cli.js"
 
 
 def verify(directory, models_only):
+    scratch_env = dict(os.environ, TMP=str(directory), TEMP=str(directory), TMPDIR=str(directory))
+
     def quint(command, spec, *args):
         print(f"\n{command} {spec.name}", flush=True)
-        subprocess.run(["node", CLI, command, spec, *args], cwd=directory, check=True)
+        subprocess.run(["node", CLI, command, spec, *args], cwd=directory, env=scratch_env, check=True)
 
     tlc = ["--backend=tlc", f"--tlc-config={FORMAL / 'tlc.json'}", "--verbosity=3"]
     for name in ("caches", "decode", "navigation", "pool", "reader"):
@@ -28,7 +30,6 @@ def verify(directory, models_only):
         run_args = ["--out-itf=sample-{seq}.json", "--n-traces=4"] if emit_traces else []
         quint("run", spec, "--backend=typescript", "--seed=0x51de", "--verbosity=1",
               "--max-samples=100", "--max-steps=30", *run_args)
-        # Verbosity 3 includes TLC's state counts and counterexample trace.
         temporal = ["--temporal=dispatchReturns"] if spec.stem == "pool" else []
         quint("verify", spec, *tlc, *temporal)
         if spec.stem == "reader":
@@ -81,16 +82,12 @@ def main():
         parser.exit(1, "Run without Python -O so the ABI replay assertions are enabled.\n")
     if not CLI.is_file():
         parser.exit(1, "Install the locked development tools with: npm ci --prefix formal\n")
-    work = ROOT / ".work/quint"
-    work.mkdir(parents=True, exist_ok=True)
-    # Each invocation consumes only its own traces. After a failure keep the
-    # trace and checker diagnostics so the failing sequence can be inspected.
-    directory = Path(tempfile.mkdtemp(prefix="check-", dir=work))
     try:
-        verify(directory, args.models_only)
+        with tempfile.TemporaryDirectory(prefix="pdf-viewer-quint-") as directory:
+            verify(Path(directory), args.models_only)
     except (OSError, RuntimeError, AssertionError, subprocess.CalledProcessError) as error:
-        sys.exit(f"{error}\nVerification outputs: {directory}")
-    print(f"\nVerification passed. Outputs: {directory}")
+        sys.exit(str(error))
+    print("\nVerification passed.")
 
 
 if __name__ == "__main__":

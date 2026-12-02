@@ -1,6 +1,4 @@
 module decode {
-  // Both backends reserve context for the prompt and cap generation by the
-  // remaining capacity AND the output limit. Units below are model tokens.
   pure val capacity = 5
   pure val outputLimit = 3
   type State = { stage: str, prompt: int, used: int, budget: int, generated: int,
@@ -25,11 +23,8 @@ module decode {
     s' = { ...s, used: s.used + 1,
       stage: if (s.used + 1 == s.prompt) "generate" else "prefill" },
   }
-  // Tokens represent valid text prefixes. A token may complete a previous
-  // partial character, emit text and/or end in another partial character.
   action piece(endsPartial: bool, emitsText: bool): bool = all {
     s.stage == "generate",
-    // EOS is observed in the last logits; only another content token costs a slot.
     if (s.generated == s.budget) reject
     else s' = { ...s, used: s.used + 1, generated: s.generated + 1,
                 tail: endsPartial, hasText: s.hasText or emitsText },
@@ -47,7 +42,6 @@ module decode {
     nondet text = Bool.oneOf()
     piece(partial, text),
     stopToken,
-    // Cancellation, model error, a rejected prompt or no valid candidate.
     all { Set("prompt", "prefill", "generate").contains(s.stage), reject },
     all { Set("ready", "error").contains(s.stage), s' = empty },
   }

@@ -467,8 +467,6 @@ impl FilePicker {
         }
     }
 
-    // Adapted from GPUIFileManager's render_address_bar (MIT, Paolo Falomo).
-    // https://github.com/XPOL555/GPUIFileManager/blob/52df4eeff90594db5f62dc2b789b493f8889e909/src/app/address_bar.rs
     fn address_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.address.read(cx).is_focused(window) {
             return div()

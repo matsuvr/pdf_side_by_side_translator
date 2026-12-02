@@ -5,11 +5,9 @@ Run with the development environment in deps/tokenizer-test-tools.txt.
 No official model weights or tokenizer source are copied into the repository.
 """
 import importlib.util
-import json
 import sys
-from pathlib import Path
 
-from common import ROOT, WORK, download, lock, sha256
+from common import ROOT, WORK, download, model_spec
 
 
 def load_official_tokenizer(local):
@@ -37,7 +35,7 @@ def translation_vector(tokenizer, source, form):
 
 
 def main():
-    spec = lock()["macos"]
+    spec = model_spec()
     revision = spec["tokenizer_revision"]
     base = "https://huggingface.co/" + spec["tokenizer_repository"] + "/resolve/" + revision + "/"
     local = WORK / "reference-tokenizer"
@@ -89,11 +87,6 @@ def main():
     count = 2 * (len(cases) + len(auto_cases))
     destination = ROOT / "tests/fixtures/plamo3-pfml3-reference.tsv"
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    evidence = {"repository": spec["tokenizer_repository"], "revision": revision,
-                "files": {n: sha256(local / n) for n in names},
-                "generated_cases": count,
-                "fixture_sha256": sha256(destination)}
-    (destination.with_suffix(".json")).write_text(json.dumps(evidence, indent=2) + "\n")
     print("Generated", count, "reference cases")
 
 

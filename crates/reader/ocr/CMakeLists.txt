@@ -1,4 +1,3 @@
-# No codecs, network client, OpenMP runtime, training tools or GUI server.
 cmake_minimum_required(VERSION 3.24)
 project(pdf_reader_ocr LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -12,7 +11,6 @@ find_package(Git REQUIRED)
 get_filename_component(READER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 set(OPT_DEPENDENCIES "${READER_ROOT}/.work/src")
 
-# Build patched upstream files from copies, leaving the pinned checkouts intact.
 function(patched_source output upstream patch)
     get_filename_component(name "${upstream}" NAME)
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/patched")
@@ -39,7 +37,6 @@ set(SW_BUILD OFF CACHE BOOL "" FORCE)
 set(BUILD_PROG OFF CACHE BOOL "" FORCE)
 add_subdirectory("${OPT_DEPENDENCIES}/Leptonica" third_party/image-lept EXCLUDE_FROM_ALL)
 
-# Tesseract consumes a Leptonica config when both are built in the same graph.
 set(image_lept_inc "${CMAKE_CURRENT_BINARY_DIR}/image-lept-include")
 set(image_lept_config "${CMAKE_CURRENT_BINARY_DIR}/image-lept-config")
 file(MAKE_DIRECTORY "${image_lept_inc}/leptonica" "${image_lept_config}")
@@ -72,11 +69,9 @@ add_dependencies(libtesseract tesseract_zone_source)
 set_source_files_properties("${tess_zones}" TARGET_DIRECTORY libtesseract PROPERTIES GENERATED ON)
 target_sources(libtesseract PRIVATE "${tess_zones}")
 if(MSVC)
-    # Tesseract passes a char buffer to GetModuleFileName in this file.
     set_property(SOURCE "${OPT_DEPENDENCIES}/Tesseract/src/ccutil/ccutil.cpp"
         TARGET_DIRECTORY libtesseract APPEND PROPERTY COMPILE_OPTIONS /UUNICODE /U_UNICODE)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-        # Parse clang-cl's vector types before Tesseract defines __attribute__ away.
         target_compile_options(libtesseract PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/FIintrin.h>")
     endif()
 endif()
@@ -87,7 +82,6 @@ add_library(pdf_ocr SHARED "${tess_capi}")
 target_link_libraries(pdf_ocr PRIVATE libtesseract)
 target_include_directories(pdf_ocr PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/third_party/image-tess/include")
 if(WIN32)
-    # Expose the C API used by Rust from the bundled static Tesseract library.
     foreach(symbol TessBaseAPICreate TessBaseAPIDelete TessBaseAPIGetLoadedLanguagesAsVector
             TessBaseAPISetImage TessBaseAPISetPageSegMode TessBaseAPISetSourceResolution
             TessBaseAPIDetectOrientationScript TessBaseAPIRecognize TessBaseAPIGetUTF8Text
@@ -97,7 +91,6 @@ if(WIN32)
         target_link_options(pdf_ocr PRIVATE "LINKER:/EXPORT:${symbol}")
     endforeach()
 else()
-    # Pull the C entry points out of the static CLD2 archive.
     target_link_options(pdf_ocr PRIVATE "LINKER:-u,_CLD2_DetectChecked")
 endif()
 if(MSVC)
@@ -108,7 +101,6 @@ set(cld_root "${OPT_DEPENDENCIES}/CLD2")
 if(NOT EXISTS "${cld_root}/public/compact_lang_det.h")
     message(FATAL_ERROR "Missing CLD2: run python scripts/bootstrap_image_reading.py")
 endif()
-# Upstream compile_libs.sh, full statically linked language tables.
 set(cld_sources cldutil cldutil_shared compact_lang_det compact_lang_det_hint_code
     debug fixunicodevalue generated_entities generated_language generated_ulscript
     getonescriptspan lang_script offsetmap scoreonescriptspan tote utf8statetable
@@ -117,7 +109,6 @@ set(cld_sources cldutil cldutil_shared compact_lang_det compact_lang_det_hint_co
     cld2_generated_distinctocta0122 cld_generated_score_quad_octa_0122)
 list(TRANSFORM cld_sources PREPEND "${cld_root}/internal/")
 list(TRANSFORM cld_sources APPEND ".cc")
-# Skip empty score slots before converting their 0xffff sentinel to Language.
 patched_source(cld_impl "${cld_root}/internal/compact_lang_det_impl.cc"
     cld2-skip-empty-language-slots.patch)
 patched_source(cld_capi "${cld_root}/internal/compact_lang_det.cc" cld2-c-api.patch)

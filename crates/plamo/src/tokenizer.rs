@@ -17,11 +17,6 @@ impl Tokenizer {
         Self::from_metadata(&g.meta)
     }
 
-    /// Read the official vocabulary bundled alongside platform-specific weights.
-    pub fn from_jsonl(bytes: &[u8]) -> Result<Self> {
-        Self::from_metadata(&parse_tokenizer_jsonl(bytes)?)
-    }
-
     pub(crate) fn from_metadata(meta: &HashMap<String, Value>) -> Result<Self> {
         let tokens = match meta.get("tokenizer.ggml.tokens") {
             Some(Value::Strings(t)) => t.clone(),
@@ -63,8 +58,6 @@ impl Tokenizer {
         if bytes.contains(&0) {
             return Err(err("incomplete byte fallback"));
         }
-        // These are the five added tokens in PFN's tokenizer_config.json.
-        // The remaining control spellings belong to the ordinary vocabulary.
         let mut special_ids = Vec::new();
         for spelling in ["<|plamo:unk|>", "<|plamo:bos|>", "<|plamo:eos|>", "<|plamo:pad|>", "<|plamo:tag|>"] {
             let &(id, _) = by_token.get(spelling).ok_or_else(|| err("missing added token"))?;
@@ -91,8 +84,6 @@ impl Tokenizer {
         }
         out
     }
-    // The five added spellings cannot overlap. Transformers isolates them
-    // before applying the PLaMo pre-tokenizer to the remaining fragments.
     fn partition_special(&self, text: &str, mut candidates: &[usize], out: &mut Vec<u32>) {
         if text.is_empty() { return; }
         while let Some((&id, rest)) = candidates.split_first() {
@@ -224,40 +215,6 @@ impl Tokenizer {
         }
         Ok(String::from_utf8_lossy(&b).into_owned())
     }
-}
-
-fn parse_tokenizer_jsonl(text: &[u8]) -> Result<HashMap<String, Value>> {
-    let text = std::str::from_utf8(text)?;
-    let mut tokens = Vec::with_capacity(107520);
-    let mut scores = Vec::with_capacity(107520);
-    let mut types = Vec::with_capacity(107520);
-    for line in text.lines() {
-        if tokens.len() == 107520 {
-            return Err(err("vocab size"));
-        }
-        let v: serde_json::Value = serde_json::from_str(line)?;
-        tokens.push(v[0].as_str().ok_or_else(|| err("token"))?.to_owned());
-        let score = v[1].as_f64().ok_or_else(|| err("score"))? as f32;
-        if !score.is_finite() {
-            return Err(err("nonfinite score"));
-        }
-        scores.push(score);
-        types.push(match v[2].as_str() {
-            Some("NORMAL") => 1,
-            Some("UNKNOWN") => 2,
-            Some("CONTROL") => 3,
-            Some("BYTE") => 6,
-            _ => return Err(err("token type")),
-        });
-    }
-    if tokens.len() != 107520 {
-        return Err(err("vocab size"));
-    }
-    Ok(HashMap::from([
-        ("tokenizer.ggml.tokens".into(), Value::Strings(tokens)),
-        ("tokenizer.ggml.scores".into(), Value::Floats(scores)),
-        ("tokenizer.ggml.token_type".into(), Value::Ints(types)),
-    ]))
 }
 
 #[cfg(test)]

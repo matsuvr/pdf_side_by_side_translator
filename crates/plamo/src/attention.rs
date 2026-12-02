@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const HEADS: usize = Q / H;
 const MAX_DECODE_CHUNKS: usize = 16;
-const PARTIAL_STRIDE: usize = 2 + H; // M, S, VKQ[128]
+const PARTIAL_STRIDE: usize = 2 + H;
 const DECODE_BLOCK: usize = 64;
 const PREFILL_Q_TILE: usize = 4;
 const PREFILL_KV_TILE: usize = 32;
@@ -26,7 +26,6 @@ pub(super) fn f32_to_f16_scalar(v: f32) -> u16 {
     let frac = bits & 0x007F_FFFF;
 
     if exp == 0xFF {
-        // Inf or NaN
         if frac == 0 {
             return sign | 0x7C00;
         }
@@ -36,13 +35,12 @@ pub(super) fn f32_to_f16_scalar(v: f32) -> u16 {
 
     let unbiased = exp - 127;
     if unbiased > 15 {
-        return sign | 0x7C00; // overflow -> Inf
+        return sign | 0x7C00;
     }
     if unbiased < -24 {
-        return sign; // underflow -> signed zero
+        return sign;
     }
     if unbiased < -14 {
-        // Subnormal binary16
         let mant = frac | 0x0080_0000;
         let shift = (-14 - unbiased) as u32 + 13;
         let half = 1u32 << (shift - 1);
@@ -55,7 +53,6 @@ pub(super) fn f32_to_f16_scalar(v: f32) -> u16 {
         return sign | (q as u16);
     }
 
-    // Normal binary16
     let h_exp = ((unbiased + 15) as u32) << 10;
     let round_bit = 1u32 << 12;
     let rem = frac & 0x1FFF;
@@ -307,7 +304,6 @@ unsafe fn decode_chunk_avx2(
         while ic < ic_end {
             let cnt = (ic_end - ic).min(DECODE_BLOCK);
 
-            // 1. QK^T for all 16 heads x cnt K rows (load & convert each K row ONCE).
             let mut t = 0;
             while t + 1 < cnt {
                 let pk0 = window.k_ptr(ic + t);
@@ -400,7 +396,6 @@ unsafe fn decode_chunk_avx2(
                 }
             }
 
-            // 2. Vectorized online softmax across all 16 heads.
             let m_old0 = _mm256_load_ps(m.0.as_ptr());
             let m_old1 = _mm256_load_ps(m.0.as_ptr().add(8));
             let mut m_new0 = m_old0;
@@ -442,7 +437,6 @@ unsafe fn decode_chunk_avx2(
             _mm256_store_ps(s.0.as_mut_ptr(), s_vec0);
             _mm256_store_ps(s.0.as_mut_ptr().add(8), s_vec1);
 
-            // 3. Accumulate VKQ += P^T @ V (load & convert each V row ONCE across all 16 heads).
             let mut iv = 0;
             while iv + 8 <= cnt {
                 for k8 in 0..8 {
@@ -513,7 +507,6 @@ unsafe fn decode_chunk_avx2(
         }
 
         if let Some(partials) = partials_out {
-            // Layout: chunk-major partials[h * PARTIAL_STRIDE ..]
             for h in 0..HEADS {
                 let dst = &mut partials[h * PARTIAL_STRIDE..(h + 1) * PARTIAL_STRIDE];
                 dst[0] = m.0[h];
@@ -942,7 +935,6 @@ unsafe fn prefill_qtile_avx2(
         while k_start < tile_kv_end {
             let kv_tile = PREFILL_KV_TILE.min(tile_kv_end - k_start);
 
-            // Convert & 8x8-transpose K tile ONCE for all 16 heads.
             if kv_tile < PREFILL_KV_TILE {
                 k_f32.0.fill(0.0);
             }
@@ -992,7 +984,6 @@ unsafe fn prefill_qtile_avx2(
                 tk0 += 8;
             }
 
-            // Convert V tile ONCE for all 16 heads.
             for tk in 0..kv_tile {
                 let pv = kv_pos_ptrs(cache, evicted, k_start + tk).1;
                 let dst = v_f32.0.as_mut_ptr().add(tk * H);
@@ -1083,7 +1074,6 @@ unsafe fn prefill_qtile_avx2(
             k_start += kv_tile;
         }
 
-        // Normalize and store all 16 heads x tile_rows into out[iq * Q + h * H].
         for h in 0..HEADS {
             for tq in 0..tile_rows {
                 let inv = if s_all[h][tq] == 0.0 {

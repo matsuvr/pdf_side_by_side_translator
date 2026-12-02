@@ -1,6 +1,4 @@
 module navigation {
-  // Public C ABI at quiescent points. File and page contents refer to the
-  // existing synthetic fixtures. Each action is replayable on a real Reader.
   type View = { pdf: str, page: int, count: int, marker: str }
   pure def countPages(pdf: str): int =
     if (pdf == "simple") 3 else if (Set("crop", "unlocked").contains(pdf)) 1 else 0
@@ -18,28 +16,29 @@ module navigation {
   var argument: int
   var changed: bool
   var searchMiss: bool
+  var lastSimplePage: int
   action init = all {
-    v' = atPage("idle", 0), op' = "init", argument' = 0, changed' = false, searchMiss' = false
+    v' = atPage("idle", 0), op' = "init", argument' = 0, changed' = false,
+    searchMiss' = false, lastSimplePage' = 1
   }
   pure val files = ["simple", "crop", "locked", "unlocked", "missing"]
   action openFile(i: int): bool = {
     val pdf = files[i]
-    all { v' = atPage(pdf, if (countPages(pdf) == 0) 0 else 1),
-          op' = "open", argument' = i, changed' = true, searchMiss' = false }
+    val page = if (pdf == "simple") lastSimplePage else if (countPages(pdf) == 0) 0 else 1
+    all { v' = atPage(pdf, page), op' = "open", argument' = i, changed' = true,
+          searchMiss' = false, lastSimplePage' = lastSimplePage }
   }
   action go(p: int): bool = {
     val valid = p > 0 and p <= v.count and p != v.page
     all { v' = if (valid) atPage(v.pdf, p) else v,
-          op' = "page", argument' = p, changed' = valid, searchMiss' = false }
+          op' = "page", argument' = p, changed' = valid, searchMiss' = false,
+          lastSimplePage' = if (valid and v.pdf == "simple") p else lastSimplePage }
   }
-  // The UI submits page 2, a search and another PDF without polling between
-  // them. Only the final document may be visible when the workers settle.
   action replaceWhileBusy = all {
     v.pdf == "simple", v.page == 1, v' = atPage("crop", 1),
     op' = "replace", argument' = 0, changed' = true, searchMiss' = false,
+    lastSimplePage' = 2,
   }
-  // Queries are whitespace, SENSORS, samples, and a miss. An empty result
-  // keeps the starting page. A valid search still advances the revision.
   pure def matchesQuery(pdf: str, p: int, q: int): bool =
     (pdf == "simple" and ((p == 1 and q == 1) or (p == 2 and q == 2))) or
     (pdf == "unlocked" and q == 2)
@@ -50,7 +49,8 @@ module navigation {
     val first = offsets.fold(v.count, (a, b) => if (a < b) a else b)
     val target = if (valid) 1 + (v.page - 1 + first) % v.count else v.page
     all { v' = atPage(v.pdf, target), op' = "find", argument' = q, changed' = valid,
-          searchMiss' = (valid and offsets == Set()) }
+          searchMiss' = (valid and offsets == Set()),
+          lastSimplePage' = if (v.pdf == "simple") target else lastSimplePage }
   }
   action step = any {
     nondet i = files.indices().oneOf()
@@ -69,7 +69,7 @@ module navigation {
     .then(go(0)).then(go(4)).then(go(1)).then(findText(0)).then(findText(2))
     .expect(v.page == 2 and not(searchMiss)).then(findText(3)).expect(v.page == 2 and searchMiss)
     .then(findText(1)).expect(v.page == 1).then(replaceWhileBusy)
-    .then(openFile(0)).then(go(3)).then(openFile(2))
+    .then(openFile(0)).expect(v.page == 2).then(go(3)).then(openFile(2))
     .then(findText(1)).then(openFile(3)).then(openFile(4)).then(openFile(1))
     .expect(v.marker == "Visible in the crop box.")
 }

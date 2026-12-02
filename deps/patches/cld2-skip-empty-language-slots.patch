@@ -1,15 +1,14 @@
 --- a/compact_lang_det_impl.cc
 +++ b/compact_lang_det_impl.cc
-@@ -1156,6 +1156,8 @@
+@@ -1156,6 +1156,7 @@
                              bool FLAGS_cld2_html, bool FLAGS_cld2_quiet) {
    for (int sub = 0; sub < doc_tote->MaxSize(); ++sub) {
      int close_packedlang = doc_tote->Key(sub);
-+    // Offline PDF Translator: skip empty slots before converting keys to Language.
 +    if (close_packedlang == DocTote::kUnusedKey) {continue;}
      int subscr = LanguageCloseSet(static_cast<Language>(close_packedlang));
      if (subscr == 0) {continue;}
  
-@@ -1164,9 +1166,10 @@
+@@ -1164,9 +1165,10 @@
  
      // Nonzero longword score: Go look for the other of this pair
      for (int sub2 = sub + 1; sub2 < doc_tote->MaxSize(); ++sub2) {

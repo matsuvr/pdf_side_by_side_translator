@@ -1,15 +1,11 @@
 use cubecl::prelude::*;
 use half::f16;
 
-// Consecutive 256-weight spans for eight output rows share a cache tile.
 #[cube]
 fn placed_word(row: usize, col_word: usize, #[comptime] width: usize) -> usize {
     row / 8 * width + (col_word / 32) * 256 + (row % 8) * 32 + col_word % 32
 }
 
-// GGUF stores Q4_K and Q6_K in blocks of 256 coefficients. Each lane
-// gathers the original bits for eight consecutive coefficients. No rounding,
-// fitting, codebook search or conversion to a new quantizer occurs here.
 #[cube]
 fn byte_at(src: &[u16], i: usize) -> u32 {
     (u32::cast_from(src[i / 2]) >> ((i % 2) * 8) as u32) & 255u32
@@ -99,8 +95,6 @@ fn weight8(lo: u32, hi: u32, j: usize, d: f32, bias: f32, #[comptime] q6: bool) 
     }
 }
 
-// Each SIMD group scores one output row. Its 32 lanes fetch 256 consecutive
-// 4-bit weights and consume them directly from registers.
 #[cube(launch_unchecked)]
 pub fn matvec(
     q: &[u32],
@@ -152,8 +146,6 @@ pub fn embed(q: &[u32], scale: &[f32], ids: &[u32], out: &mut [f32]) {
     out[i] = f32::cast_from(bits) * scale[group] + scale[group + 1];
 }
 
-// A single SIMD group owns a complete RMS normalization. The residual
-// variant fuses the addition after the post-attention and post-MLP norms.
 #[cube(launch)]
 pub fn norm(
     x: &[f32],
@@ -321,8 +313,6 @@ pub fn swiglu(ff: &[f32], y: &mut [f32]) {
     y[i] = gate / (1. + f32::exp(-gate)) * ff[base + 6144];
 }
 
-// One 64x64 output tile per group. Each of four SIMD groups keeps its
-// 32x32 quadrant in sixteen FP32 accumulators across all K tiles.
 #[cube(launch_unchecked)]
 pub fn matmul(
     q: &[u32],
@@ -456,8 +446,6 @@ pub fn last_query(
     }
 }
 
-// A development check exports a bounded slab of the same GPU planes used
-// by the dot product, in logical GGUF order for llama.cpp's independent oracle.
 #[cfg(feature = "reference")]
 #[cube(launch_unchecked)]
 pub fn audit(

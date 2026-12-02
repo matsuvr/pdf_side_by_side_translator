@@ -28,7 +28,6 @@ fn translated_page(window: WindowHandle<Viewer>, cx: &mut TestAppContext, page: 
 #[gpui::test]
 #[ignore = "requires Metal and PDF_READER_TEST_MODEL"]
 fn mac_shortcuts_navigate_and_copy_read_only_translations(cx: &mut TestAppContext) {
-    // Translation and PDF rendering wake the GPUI test executor from OS threads.
     cx.executor().allow_parking();
     let model = std::env::var_os("PDF_READER_TEST_MODEL").unwrap();
     let (reader, changes) = Reader::for_viewport(model.into()).unwrap();

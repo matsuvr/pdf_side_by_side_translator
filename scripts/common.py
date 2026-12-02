@@ -1,4 +1,4 @@
-"""Build-time helpers for the model converter and fixture generators."""
+"""Shared helpers for build and fixture scripts."""
 import hashlib
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / ".work"
 
-def lock():
+def model_spec():
     return json.loads((ROOT / "deps/models.json").read_text(encoding="utf-8"))
 
 def run(args, cwd=ROOT):

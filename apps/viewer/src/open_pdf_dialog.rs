@@ -27,8 +27,6 @@ pub(crate) fn open(
     };
     let hwnd = owner.hwnd.get();
     let (send, receive) = async_channel::bounded(1);
-    // Show pumps a native modal loop and can send messages to the GPUI owner.
-    // Keep GPUI's UI thread available while the dialog is open.
     std::thread::Builder::new()
         .name("open-pdf-dialog".into())
         .spawn(move || {

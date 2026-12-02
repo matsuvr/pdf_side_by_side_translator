@@ -47,8 +47,6 @@ impl Engine {
                     )
                 })?;
                 let offset = tensor.offset + row * (tensor.len / rows);
-                // The pinned directory bounds the block-aligned slice and
-                // each destination holds at least n f32s.
                 unsafe {
                     let dequant = if q6 {
                         dequantize_row_q6_K

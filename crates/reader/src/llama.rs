@@ -80,8 +80,6 @@ impl Translator {
         let mut params = unsafe { sys::llama_model_default_params() };
         params.n_gpu_layers = -1;
         params.load_mode = sys::llama_load_mode_LLAMA_LOAD_MODE_NONE;
-        // The upstream loader synchronously copies tensors when mmap is disabled.
-        // Pass the verified bytes so a concurrent file change cannot affect inference.
         let stream = NonNull::new(unsafe {
             libc::fmemopen(bytes.as_mut_ptr().cast(), bytes.len(), c"rb".as_ptr())
         })
@@ -114,7 +112,7 @@ impl Translator {
                 text.len() as i32,
                 tokens.as_mut_ptr(),
                 tokens.len() as i32,
-                false, // The official PFML3 prompt starts with an explicit BOS.
+                false,
                 true,
             )
         };

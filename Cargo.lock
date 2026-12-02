@@ -3298,7 +3298,6 @@ name = "plamo3-translate-rs"
 version = "0.4.2"
 dependencies = [
  "profiling",
- "serde_json",
 ]
 
 [[package]]

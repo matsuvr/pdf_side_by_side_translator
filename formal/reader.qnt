@@ -1,6 +1,4 @@
 module reader {
-  // Documents 1 and 2 have two pages and one page respectively. A nonzero
-  // body or image carries its originating (document,page), even across Find.
   pure def pages(doc: int): int = if (doc == 1) 2 else 1
   pure def origin(doc: int, page: int): int = 10 * doc + page
   type View = { doc: int, page: int, count: int, phase: str,
@@ -10,9 +8,6 @@ module reader {
   var view: View
   var work: str
 
-  // One worker can be paused immediately before Shared::update. Other
-  // publications can continue. Only equality with the latest generation is
-  // observable, so a superseded ticket stays stale even on revisiting a page.
   type Reply = { view: View, nextWork: str }
   var pending: Reply
   var ticket: str
@@ -35,8 +30,6 @@ module reader {
   action navigate(p: int): bool = all {
     p > 0, p <= view.count, p != view.page, request(loading(view, p), "render")
   }
-  // Search keeps the old, coherent snapshot until the worker resolves the
-  // match (or returns to the starting page on a miss).
   action search = all {
     view.page > 0, request(view, "find")
   }
@@ -45,8 +38,6 @@ module reader {
     pending' = noReply, staleChangedView' = staleChangedView,
   }
 
-  // Compute the result using the issuing worker's data, before the possible
-  // delay. Delivering a deferred result must never retag it to a newer page.
   action immediate(v: View, stage: str): bool = all {
     view' = v, work' = stage, pending' = pending, ticket' = ticket,
     staleChangedView' = staleChangedView,
@@ -71,8 +62,6 @@ module reader {
     },
   }
   val key = origin(view.doc, view.page)
-  // Search status is separate from the displayed page. Resume unfinished
-  // work if needed; a settled page can keep its existing snapshot.
   val resumeWork =
     if (view.phase == "Loading") (if (view.image == 0) "render" else "extract")
     else if (view.phase == "ReadingImage") (if (view.source == 0) "ocrBlank" else "ocrDamaged")
@@ -83,8 +72,6 @@ module reader {
     else publish(loading(view, p), "render", delayed),
   }
 
-  // Events describe what the PDF, OCR or inference engine returned. Tests
-  // and the checker both go through the worker that handles that event.
   pure val events = Set("opened", "password", "rendered", "text", "blank", "damaged",
                         "recognized", "noText", "failed", "inferred", "publishResult")
   action onResult(event: str, delayed: bool): bool = any {
@@ -107,8 +94,6 @@ module reader {
                   if (view.source != 0) "translate" else "none", delayed) },
     all { Set("open", "render", "extract", "translate").contains(work), event == "failed",
           publish({ ...view, phase: "Error" }, "none", delayed) },
-    // A successful engine reply creates an obligation before the display
-    // handler runs. Publication may still be delayed or superseded.
     all { work == "translate", event == "inferred", immediate(view, "publishTranslation") },
     all { work == "publishTranslation", event == "publishResult",
           publish({ ...view, phase: "Ready", translation: view.source }, "none", delayed) },
@@ -172,7 +157,6 @@ module readerProgress {
   action advance = any { r::worker, r::deliver }
   action step = any {
     all { not(quiet), r::step, quiet' = false },
-    // Stop submitting UI requests at any reachable point.
     all { not(quiet), r::immediate(r::view, r::work), quiet' = true },
     all { advance, quiet' = quiet },
   }
@@ -185,8 +169,6 @@ module readerProgress {
         r::view.phase == "Ready" and r::view.translation == r::key)
 }
 
-// A readable source and successful inference must lead to publication, even
-// if optional OCR fails. Removing the success handler must fail this check.
 module readableDocument {
   import reader as r
   action init = r::init

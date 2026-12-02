@@ -16,12 +16,10 @@ pub(crate) fn open(
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         return Err("ビューアーのウィンドウを取得できませんでした。".into());
     };
-    // GPUI supplies its live NSView on the AppKit main thread.
     let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
     let owner = view
         .window()
         .ok_or("ビューアーのウィンドウを取得できませんでした。")?;
-    // AppKit can return nil despite the nonnull annotation in the SDK.
     let panel: Option<Retained<NSOpenPanel>> =
         unsafe { msg_send![NSOpenPanel::class(), openPanel] };
     let panel = panel.ok_or("ファイル選択画面を開けませんでした。")?;

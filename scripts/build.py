@@ -1,7 +1,5 @@
 """Build the native viewer on its host OS. All output here is development-time."""
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import platform
@@ -9,6 +7,8 @@ import plistlib
 import shutil
 import subprocess
 import sys
+
+from common import model_spec, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 MAC = sys.platform == "darwin"
@@ -22,19 +22,9 @@ def run(args, **kwargs):
     subprocess.run(args, cwd=ROOT, check=True, **kwargs)
 
 
-def model_spec():
-    lock = json.loads((ROOT / "deps/models.json").read_text(encoding="utf8"))
-    return lock["macos" if MAC else "windows"]
-
-
 def copy_model(path, output=OUTPUT):
     spec = model_spec()
-    with path.open("rb") as source:
-        h = hashlib.sha256()
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            h.update(chunk)
-        digest = h.hexdigest()
-    if digest != spec["sha256"]:
+    if sha256(path) != spec["sha256"]:
         raise ValueError(f"Model checksum mismatch: {path}")
     target = output / spec["filename"]
     if not target.exists() or not path.samefile(target):
@@ -56,7 +46,6 @@ def build(output=OUTPUT):
         if platform.machine() != "arm64":
             raise RuntimeError("Build the macOS viewer on Apple Silicon.")
         env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="14.0")
-        # Recent Xcode releases install the Metal compiler as a separate toolchain.
         if subprocess.run(["xcrun", "--sdk", "macosx", "metal", "--version"],
                           env=env, capture_output=True).returncode:
             env["TOOLCHAINS"] = "Metal"
@@ -66,7 +55,6 @@ def build(output=OUTPUT):
         contents = output / (PRODUCT + ".app") / "Contents"
         for name in ["MacOS", "Frameworks", "Resources"]:
             (contents / name).mkdir(parents=True, exist_ok=True)
-        # An incremental build can reuse a bundle created by the former Swift viewer.
         (contents / "Frameworks/libpdf_reader.dylib").unlink(missing_ok=True)
         ocr_library = contents / "Frameworks/libpdf_ocr.dylib"
         shutil.copy2(ROOT / "target/release" / EXE, contents / "MacOS" / EXE)

@@ -139,8 +139,6 @@ pub struct Engine {
     fixed_prefixes: std::sync::Mutex<std::collections::HashMap<Vec<u32>, PrefixState>>,
 }
 
-// Only the fixed PFML instructions before source content are retained.
-// No user document token or translation is written to this cache.
 struct PrefixState {
     layers: Vec<(Vec<u16>, Vec<u16>)>,
 }
@@ -631,7 +629,6 @@ impl Engine {
             if out.len() >= max_new_tokens {
                 break;
             }
-            // Never overwrite a sliding-window entry which could be required after rollback.
             let limit = max_new_tokens - out.len();
             let draft = if speculate && misses < 2 && s.pos + 2 < WIN.min(self.context) {
                 ngram_draft(
@@ -736,7 +733,6 @@ impl Engine {
             .zip(&keys)
             .map(|(s, k)| self.restore_prefix(s, k.as_ref()))
             .collect::<Vec<_>>();
-        // Cold batch: identical fixed instructions need only one execution.
         for i in 0..sessions.len() {
             if reused[i] != 0 {
                 continue;
@@ -1657,13 +1653,11 @@ mod tests {
         let path = std::env::var_os("OPT_GGUF_TEST_MODEL").unwrap();
         let fast = Engine::open(Path::new(&path), 8, 4096)?;
         let exact = Engine::open_with_exact(Path::new(&path), 8, 4096, true)?;
-        let readme = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
-        )?;
+        let corpus = include_str!("../../../tests/fixtures/plamo3-language-samples.tsv");
         let cases = [
             "The device has three sensors.",
             "The station office opens at nine o’clock.",
-            &readme[..readme.floor_char_boundary(2400)],
+            &corpus[..corpus.floor_char_boundary(2400)],
         ];
         for text in cases {
             let req = TranslationRequest {
@@ -1685,11 +1679,9 @@ mod tests {
     fn exact_output_head_has_zero_misses_vs_full_logits() -> Result<()> {
         let path = std::env::var_os("OPT_GGUF_TEST_MODEL").unwrap();
         let engine = Engine::open(Path::new(&path), 8, 4096)?;
-        let readme = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
-        )?;
+        let corpus = include_str!("../../../tests/fixtures/plamo3-language-samples.tsv");
         let req = TranslationRequest {
-            text: &readme[..readme.floor_char_boundary(2400)],
+            text: &corpus[..corpus.floor_char_boundary(2400)],
             target: "ja",
             form: Some("plain"),
             ..Default::default()

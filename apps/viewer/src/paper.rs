@@ -16,8 +16,6 @@ use windows::Win32::{Foundation::HWND, Graphics::Gdi::InvalidateRect};
 
 #[cfg(windows)]
 fn wake_paint(window: &Window) {
-    // The Windows backend normally waits for its next vsync to process dirty views.
-    // WM_PAINT lets GPUI present a ready page as soon as this entity update returns.
     if let Ok(handle) = HasWindowHandle::window_handle(window)
         && let RawWindowHandle::Win32(handle) = handle.as_raw()
     {

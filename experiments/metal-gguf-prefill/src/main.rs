@@ -65,7 +65,6 @@ fn main() -> Result<()> {
         runs.to_str().unwrap_or("").parse()?
     };
     ensure!(page > 0 && runs > 0);
-    // Development benchmark. Both engines receive exactly the same PDF extraction.
     let page = page.to_string();
     let pdf = std::fs::canonicalize(pdf)?;
     let extraction = Command::new("pdftotext")

@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""Measure the native Windows viewer, compare runs, or capture a Tracy trace."""
+"""Measure the native Windows viewer and print timings to the terminal."""
 
 import argparse
 import json
 import math
 import os
-import platform
 import statistics
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from common import ROOT, sha256
+from common import ROOT
 from generate_fixtures import write_pdf
 
 
-FIXTURE = ROOT / "build/benchmarks/viewer-100-pages.pdf"
-TRANSLATION_FIXTURE = ROOT / "build/benchmarks/viewer-translation.pdf"
 OCR_FIXTURE = ROOT / "tests/fixtures/P15-scanned-text.pdf"
 METRICS = {
     "startup_ms": "Startup",
@@ -43,7 +41,7 @@ TEXT_METRICS = {
 TEXT_FIELDS = ("tracy", "viewport", "display_refresh_ns", "text_fingerprints")
 
 
-def fixture():
+def fixture(path):
     """Generate 100 text pages with content across the scrollable viewport."""
     source = (
         "The library opens at nine in the morning.",
@@ -58,11 +56,10 @@ def fixture():
         [(48, 700 - row * 24, 11, source[row % len(source)]) for row in range(27)]
         for page in range(1, 101)
     ]
-    write_pdf(FIXTURE, pages)
-    return FIXTURE
+    write_pdf(path, pages)
 
 
-def translation_fixture():
+def translation_fixture(path):
     """Two distinct embedded-text pages, with a longer page for resident inference."""
     lines = (
         "The research team inspected the river after three days of heavy rain.",
@@ -76,25 +73,12 @@ def translation_fixture():
         "A follow-up survey will compare these measurements with records from last spring.",
         "The next inspection is scheduled for the first week of December.",
     )
-    write_pdf(TRANSLATION_FIXTURE, [
+    write_pdf(path, [
         [(48, 736, 18, "Benchmark warmup"),
          (48, 700, 11, "The device has three sensors and runs for twelve hours.")],
         [(48, 736, 18, "River monitoring report")] +
         [(48, 700 - row * 24, 11, line) for row, line in enumerate(lines)],
     ])
-    return TRANSLATION_FIXTURE
-
-
-def viewer_command(args):
-    if sys.platform != "win32":
-        raise ValueError("The native benchmark requires a Windows desktop session.")
-    viewer = args.viewer.resolve(strict=True)
-    model = args.model.resolve(strict=True)
-    pdf = translation_fixture() if args.scenario == "text" else fixture()
-    command = [str(viewer), "--internal-benchmark", str(pdf), str(model)]
-    if args.scenario == "text":
-        command.extend(("--scan", str(OCR_FIXTURE)))
-    return command, pdf
 
 
 def parse_trial(stdout, stderr, status):
@@ -115,65 +99,60 @@ def summarize(trials, metric):
     return len(values), statistics.median(values), values[math.ceil(len(values) * 0.95) - 1]
 
 
-def record(args):
-    if args.output.exists():
-        raise ValueError(f"Result already exists: {args.output}")
-    command, pdf = viewer_command(args)
-    conditions = {
-        "windows": platform.platform(),
-        "cpu": platform.processor(),
-        "pdf_sha256": sha256(pdf),
-        "model_sha256": sha256(args.model),
-        "warmup": args.warmup,
-        "samples": args.samples,
-    }
-    fields, metrics = SCENARIO_FIELDS, METRICS
+def collect(args, viewer, pdf, env):
+    command = [str(viewer), "--internal-benchmark", str(pdf), str(args.model)]
+    fields = SCENARIO_FIELDS
     if args.scenario == "text":
-        fields, metrics = TEXT_FIELDS, TEXT_METRICS
-        conditions.update(scenario="text", scan_sha256=sha256(OCR_FIXTURE),
-                          inference_threads=os.environ.get("OPT_INFERENCE_THREADS", "auto"))
-    viewer_sha256 = sha256(args.viewer)
+        command.extend(("--scan", str(OCR_FIXTURE)))
+        fields = TEXT_FIELDS
+    conditions = None
     trials = []
     for index in range(args.warmup + args.samples):
-        run = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=55)
+        run = subprocess.run(command, capture_output=True, encoding="utf-8", timeout=55, env=env)
         trial = parse_trial(run.stdout, run.stderr, run.returncode)
         scenario = {key: trial.pop(key) for key in fields}
         if scenario["tracy"]:
-            raise ValueError("Use a bench-support build without the tracy feature for comparisons.")
-        if index == 0:
-            conditions.update(scenario)
-        elif any(conditions[key] != value for key, value in scenario.items()):
+            raise ValueError("Use a bench-support build without the tracy feature for timings.")
+        if conditions is None:
+            conditions = scenario
+        elif conditions != scenario:
             raise ValueError("Viewer conditions changed between trials.")
         if index >= args.warmup:
             trials.append(trial)
         print(f"Trial {index + 1}/{args.warmup + args.samples}", file=sys.stderr, flush=True)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("x", encoding="utf-8") as output:
-        json.dump({"version": 1, "conditions": conditions,
-                   "viewer_sha256": viewer_sha256, "trials": trials}, output, indent=2)
-        output.write("\n")
-    print("| Metric | Samples | Median (ms) | p95 (ms) |")
-    print("|---|---:|---:|---:|")
-    for metric, label in metrics.items():
-        count, median, p95 = summarize(trials, metric)
-        print(f"| {label} | {count} | {median:.3f} | {p95:.3f} |")
+    return conditions, trials
 
 
-def compare(args):
-    before = json.loads(args.before.read_text(encoding="utf-8"))
-    after = json.loads(args.after.read_text(encoding="utf-8"))
-    if before["version"] != 1 or after["version"] != 1:
-        raise ValueError("Unsupported benchmark result version.")
-    left, right = before["conditions"], after["conditions"]
-    if args.vary_inference_threads:
-        if left.get("scenario") != "text" or right.get("scenario") != "text":
-            raise ValueError("--vary-inference-threads requires two text pipeline results.")
-        left_threads = left.pop("inference_threads")
-        right_threads = right.pop("inference_threads")
-        print(f"Inference threads: {left_threads} -> {right_threads}")
+def run_benchmark(args, directory):
+    if sys.platform != "win32":
+        raise ValueError("The native benchmark requires a Windows desktop session.")
+    args.model = args.model.resolve(strict=True)
+    viewer = args.viewer.resolve(strict=True)
+    pdf = directory / "viewer.pdf"
+    create_fixture = translation_fixture if args.scenario == "text" else fixture
+    create_fixture(pdf)
+    metrics = TEXT_METRICS if args.scenario == "text" else METRICS
+    if args.baseline_viewer is None and args.baseline_threads is None:
+        _, trials = collect(args, viewer, pdf, None)
+        print("| Metric | Samples | Median (ms) | p95 (ms) |")
+        print("|---|---:|---:|---:|")
+        for metric, label in metrics.items():
+            count, median, p95 = summarize(trials, metric)
+            print(f"| {label} | {count} | {median:.3f} | {p95:.3f} |")
+        return
+
+    baseline = args.baseline_viewer.resolve(strict=True) if args.baseline_viewer else viewer
+    env = dict(os.environ)
+    if args.baseline_threads == "auto":
+        env.pop("OPT_INFERENCE_THREADS", None)
+    elif args.baseline_threads is not None:
+        env["OPT_INFERENCE_THREADS"] = args.baseline_threads
+    print(f"Baseline: {baseline} (threads: {env.get('OPT_INFERENCE_THREADS', 'auto')})", flush=True)
+    left, before = collect(args, baseline, pdf, env)
+    print(f"Candidate: {viewer} (threads: {os.environ.get('OPT_INFERENCE_THREADS', 'auto')})", flush=True)
+    right, after = collect(args, viewer, pdf, None)
     if left != right:
-        keys = left.keys() | right.keys()
-        changed = [key for key in sorted(keys) if left.get(key) != right.get(key)]
+        changed = [key for key in sorted(left) if left[key] != right[key]]
         raise ValueError(f"Run conditions differ: {', '.join(changed)}")
 
     def change(old, new):
@@ -182,61 +161,37 @@ def compare(args):
 
     print("| Metric | Samples | Median (ms) | p95 (ms) |")
     print("|---|---:|---:|---:|")
-    metrics = TEXT_METRICS if left.get("scenario") == "text" else METRICS
     for metric, label in metrics.items():
-        n1, median1, p95_1 = summarize(before["trials"], metric)
-        n2, median2, p95_2 = summarize(after["trials"], metric)
+        n1, median1, p95_1 = summarize(before, metric)
+        n2, median2, p95_2 = summarize(after, metric)
         print(f"| {label} | {n1} -> {n2} | {change(median1, median2)} | {change(p95_1, p95_2)} |")
-
-
-def profile(args):
-    command, _ = viewer_command(args)
-    command.append("--wait-for-tracy")
-    capture = args.capture.resolve(strict=True)
-    if args.output.exists():
-        raise ValueError(f"Trace already exists: {args.output}")
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          encoding="utf-8") as viewer:
-        try:
-            subprocess.run([str(capture), "-a", "127.0.0.1", "-o", str(args.output.resolve()),
-                            "-s", str(args.seconds)], check=True, timeout=args.seconds + 25)
-            stdout, stderr = viewer.communicate(timeout=20)
-            parse_trial(stdout, stderr, viewer.returncode)
-        finally:
-            if viewer.poll() is None:
-                viewer.kill()
-    if not args.output.is_file() or not args.output.stat().st_size:
-        raise ValueError("Tracy capture produced no trace.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="operation", required=True)
-    run = sub.add_parser("run", help="Collect raw samples and print median and p95")
-    trace = sub.add_parser("profile", help="Capture the same workload with Tracy")
-    for command in (run, trace):
-        command.add_argument("--viewer", type=Path, required=True)
-        command.add_argument("--model", type=Path, required=True)
-        command.add_argument("--output", type=Path, required=True)
-        command.add_argument("--scenario", choices=("viewer", "text"), default="viewer",
-                             help="Run viewer timing or OCR and translation timing")
+    run = sub.add_parser("run", help="Print median and p95")
+    run.add_argument("--viewer", type=Path, required=True)
+    run.add_argument("--model", type=Path, required=True)
+    run.add_argument("--scenario", choices=("viewer", "text"), default="viewer",
+                     help="Run viewer timing or OCR and translation timing")
     run.add_argument("--samples", type=int, default=20)
     run.add_argument("--warmup", type=int, default=2)
-    trace.add_argument("--capture", type=Path, required=True, help="Path to tracy-capture.exe")
-    trace.add_argument("--seconds", type=int, default=20, help="Capture length after connecting")
-    diff = sub.add_parser("compare", help="Compare two results under matching conditions")
-    diff.add_argument("before", type=Path)
-    diff.add_argument("after", type=Path)
-    diff.add_argument("--vary-inference-threads", action="store_true",
-                      help="Allow only the thread setting to differ between text pipeline results")
+    run.add_argument("--baseline-viewer", type=Path, help="Measure this executable first and compare")
+    run.add_argument("--baseline-threads", help="Baseline inference thread count or auto")
     args = parser.parse_args()
-    if args.operation == "run" and (args.samples < 1 or args.warmup < 0):
-        parser.error("--samples must be positive and --warmup must be nonnegative")
-    if args.operation == "profile" and not 1 <= args.seconds <= 120:
-        parser.error("--seconds must be between 1 and 120")
+    if args.samples < 1 or args.warmup < 0:
+        run.error("--samples must be positive and --warmup must be nonnegative")
+    if args.baseline_threads is not None:
+        if args.scenario != "text":
+            run.error("--baseline-threads requires the text scenario")
+        if args.baseline_threads != "auto" and (
+                not args.baseline_threads.isascii() or not args.baseline_threads.isdecimal()
+                or not 1 <= int(args.baseline_threads) <= 64):
+            run.error("--baseline-threads must be auto or an integer from 1 to 64")
     try:
-        {"run": record, "compare": compare, "profile": profile}[args.operation](args)
+        with tempfile.TemporaryDirectory(prefix="pdf-viewer-bench-") as temp:
+            run_benchmark(args, Path(temp))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"benchmark: {error}\n")
 

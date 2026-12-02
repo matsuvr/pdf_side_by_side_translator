@@ -18,7 +18,6 @@ use windows_sys::{
 
 impl Entry {
     pub fn compare_name(&self, other: &Self) -> Ordering {
-        // Windows orders digit sequences numerically in file lists.
         let order = unsafe { StrCmpLogicalW(self.sort_name.as_ptr(), other.sort_name.as_ptr()) };
         order.cmp(&0).then_with(|| self.name.cmp(&other.name))
     }
@@ -92,7 +91,6 @@ pub(in crate::file_picker) fn places() -> Vec<Place> {
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     let mut path = ptr::null_mut();
-    // Request the configured path without asking the shell to verify or create it.
     let result =
         unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, ptr::null_mut(), &mut path) };
     let folder = if result >= 0 && !path.is_null() {
