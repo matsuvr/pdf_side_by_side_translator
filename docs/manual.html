@@ -4,121 +4,219 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#203e5c">
-  <meta name="description" content="Offline PDF Translatorの操作マニュアルです。WindowsおよびMacでの起動方法、PDFの閲覧・検索、表示と翻訳の設定、問題への対処方法を説明します。">
+  <meta name="description" content="Offline PDF Translatorの操作マニュアルです。Windows版とMac版の起動方法や、コメントの訳から原文の位置を確かめる手順を説明します。">
   <link rel="canonical" href="https://matsuvr.github.io/pdf_side_by_side_translator/manual.html">
   <link rel="icon" type="image/png" href="assets/app-icon.png">
   <link rel="stylesheet" href="assets/style.css">
-  <title>使い方・マニュアル — Offline PDF Translator</title>
+  <title>操作マニュアル｜Offline PDF Translator</title>
 </head>
 <body>
-  <a class="skip-link" href="#main">本文へスキップ</a>
-  <header class="site-header"><div class="shell header-inner"><a class="brand" href="./" aria-label="Offline PDF Translator ホーム"><img src="assets/app-icon.png" width="36" height="36" alt=""><span>Offline PDF <strong>Translator</strong></span></a><nav aria-label="メインナビゲーション"><a href="./#features">特長</a><a href="manual.html" aria-current="page">マニュアル</a><a class="nav-download" href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">ダウンロード <span aria-hidden="true">↓</span></a></nav></div></header>
-  <div class="manual-heading"><div class="shell manual-heading-inner"><a class="breadcrumb" href="./">アプリ紹介 <span aria-hidden="true">/</span></a><h1>使い方・マニュアル</h1><p>アプリの起動、PDFの閲覧と翻訳、各種設定の手順を説明します。</p><span class="version-label">Windows・macOS</span></div></div>
-  <div class="shell manual-layout">
-    <aside class="manual-sidebar"><nav aria-label="マニュアルの目次"><p class="toc-label">このページの内容</p><a href="#start">01 はじめに</a><a href="#read">02 PDFを読む</a><a href="#search">03 検索・選択・コピー</a><a href="#translation">04 翻訳の設定</a><a href="#model">05 モデル設定</a><a href="#shortcuts">06 ショートカット</a><a href="#data">07 文書データの扱い</a><a href="#troubleshooting">08 困ったときは</a><a href="#licenses">09 モデルとライセンス</a></nav><a class="sidebar-back" href="./">← 製品紹介に戻る</a></aside>
-    <main class="manual-content" id="main">
-<section class="manual-section" id="start">
-<h2>はじめに</h2>
-<h3>アプリの入手方法</h3>
-<p>Windows版は<a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">GitHub Releases</a>の「Assets」欄からインストーラー版またはZIP版を選びます。インストーラー版は <code>offline-pdf-translator-windows-x64-setup.exe</code> を実行し、完了後はスタートメニューの「Offline PDF Translator」を開きます。アンインストールにはWindowsの設定にあるアプリ一覧を使います。</p>
-<p>ZIP版を選んだ場合は、フォルダーごと展開してから下の表にあるファイルを開きます。macOS版は<a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">GitHub Releases</a>のMac用ZIPを選びます。</p>
-<div class="table-wrap"><table><caption>ZIP版のファイル</caption><thead><tr><th scope="col">環境</th><th scope="col">ZIPファイル名の末尾</th><th scope="col">起動するファイル</th></tr></thead><tbody><tr><th scope="row">Windows x64</th><td><code>windows-x64-release.zip</code></td><td><code>offline-pdf-translator.exe</code></td></tr><tr><th scope="row">macOS 14以降 / Apple Silicon</th><td><code>macos-arm64-release.zip</code></td><td><code>Offline PDF Translator.app</code></td></tr></tbody></table></div>
-<h3>フォルダー構成と配置条件</h3>
-<p>ZIPにはプログラム本体、翻訳モデル、ライセンス文書が入っています。Windows版ではOCRライブラリも同梱しています。展開後はこれらを同じフォルダーに置いたまま、実行ファイルを開いてください。</p>
-<pre class="file-tree" aria-label="展開したフォルダーの構成">展開したフォルダー/
-├─ offline-pdf-translator.exe（Windows）
-│  または Offline PDF Translator.app（Mac）
-├─ pdf_ocr.dll（Windows版）
-├─ plamo-3-translate-0.8b-Q4_K_M.gguf（Windows・Mac共通）
-├─ PLaMo-Community-ja.txt
-├─ LICENSE
-├─ THIRD_PARTY_NOTICES.txt
-└─ README.md</pre>
-<h3>基本の立ち上げ手順</h3>
-<p>プログラムを実行すると、同じフォルダーにある対応する翻訳モデルを自動で読み込みます。続けて画面上の「PDFを開く」ボタン、あるいはメニューバーの「ファイル」から「PDFを開く…」へ進んだうえで、一覧から対象の文書を指定して「開く」を押してください。</p>
-<h3>契約条項への同意</h3>
-<p>初めて起動する際は画面に<a href="#licenses">翻訳モデルの利用規約</a>が現れるため、内容をよくお読みください。</p>
-<h3 id="mac-first-launch">macOSにおける実行許可</h3>
-<p>初めて動かす際にOS側の保護機能によって起動が止められた場合は、「システム設定」から「プライバシーとセキュリティ」内の「アプリケーションの実行許可」を開いたら、本アプリの「このまま開く」を選んでください。</p>
-<h3>Windows版の配布形式</h3>
-<p>現在配布している実行ファイルには電子署名を省いているため、必ず本プロジェクトの公式GitHub Releasesから手に入れたファイルであるか確認してください。</p>
-</section>
-<section class="manual-section" id="read">
-<h2>PDFを読む</h2>
-<h3>表示領域の幅</h3>
-<p>画面中央の境界線をドラッグすると、原文と訳文それぞれの欄の幅を自在に変えられます。「表示」メニューの「左右を均等にする」を選べば、両方の幅を同一に揃えられます。</p>
-<h3>表示箇所の移動</h3>
-<p>原文の両脇にある矢印を押すと、前後のページへ進みます。特定のページへ移りたい場合は、ページ番号欄へ数字を打ち込んでEnterキーを押してください。</p>
-<h3>表示の大きさと角度</h3>
-<p>原文枠の上にある欄で「幅に合わせる」「ページ全体」といった選択肢を選ぶか、任意の倍率を直接入力してEnterキーを押すと拡大率が変わります。紙面の向きは「表示」メニューの「左回転」および「右回転」で調整できます。</p>
-<h3>訳文の書式</h3>
-<p>「表示」メニューの「訳文の文字サイズ…」から好みのポイント数を指定してください。なお、この設定はPDF側の倍率とは独立して機能します。</p>
-<h3>稼働状況の把握</h3>
-<p>読み込みや翻訳を進める間は循環する点が現れます。画面下のステータスバーを見ると、モデルの準備段階やコンピューター全体のCPU使用率の目安が分かります。翻訳が終わるまでの時間は、文書の分量と端末の性能に左右されます。</p>
-</section>
-<section class="manual-section" id="search">
-<h2>検索・選択・コピー</h2>
-<h3>語句の照合</h3>
-<p>「選択・コピー」メニューから「PDF内を検索…」を呼び出して言葉を入力すると、「前の結果」や「次の結果」ボタンで該当箇所を行き来できます。英字の大文字と小文字を区別したい場合は、「英字の大文字・小文字を区別」を選択してください。用が済んだら「閉じる」を押して入力欄を片付けます。</p>
-<h3>テキストの取り出し</h3>
-<p>原文や訳文の任意の範囲を選んで、クリップボードへ複写できます。表示中のページ全体から原文をまとめて写し取りたいときは、「選択・コピー」メニューの「ページの原文をコピー」を使ってください。</p>
-</section>
-<section class="manual-section" id="translation">
-<h2>翻訳の設定</h2>
-<h3>自動実行の切り替え</h3>
-<p>起動直後は「翻訳」メニューの「現在ページを自動翻訳」が有効になっており、文書を開いたりページを送ったりするたびに表示中の紙面が翻訳されます。ご自身でタイミングを決めたいときは、該当項目のチェックを外してください。</p>
-<h3>原文の言語</h3>
-<p>原文の言語は指定の必要がなく、ページごとに自動で判定されます。PLaMo 3 Translate 0.8Bは日本語・英語を含む53言語に対応しているため、中国語やフランス語などで書かれたPDFも、そのまま日本語へ翻訳できます。</p>
-<h3>日本語の表現形式</h3>
-<p>「翻訳」メニューにある「標準文体」と「やさしい文体」のいずれかから、好みに合う文体を指定できます。</p>
-</section>
-<section class="manual-section" id="model">
-<h2>モデル設定</h2>
-<p>標準構成のままで運用できますが、別のファイルへ差し替える際は「モデル設定」メニューの「モデルを選択…」から「ファイルを選択…」と進み、対象OSの翻訳モデルを指定して「OK」を押してください。読み込みが終わるまで待つと利用可能になります。なお、本アプリが扱えるのはPLaMo 3 Translate 0.8B系列のファイルです。</p>
-</section>
-<section class="manual-section" id="shortcuts">
-<h2>ショートカット</h2>
-<p>表中の「Ctrl / ⌘」という表記は、Windows環境におけるCtrlキー、およびMac環境における⌘キーを指します。</p>
-<div class="table-wrap"><table><caption>キーボード操作</caption><thead><tr><th scope="col">機能</th><th scope="col">キー</th></tr></thead><tbody><tr><th scope="row">PDFを開く</th><td><code>Ctrl / ⌘ + O</code></td></tr><tr><th scope="row">文書を閉じる</th><td><code>Ctrl / ⌘ + W</code></td></tr><tr><th scope="row">ページ番号欄へ移動</th><td><code>Ctrl / ⌘ + G</code></td></tr><tr><th scope="row">PDF内を検索</th><td><code>Ctrl / ⌘ + F</code></td></tr><tr><th scope="row">選択したテキストをコピー</th><td><code>Ctrl / ⌘ + C</code></td></tr><tr><th scope="row">全選択</th><td><code>Ctrl / ⌘ + A</code></td></tr><tr><th scope="row">モデル設定</th><td><code>Ctrl / ⌘ + ,</code></td></tr><tr><th scope="row">前のページ / 次のページ（Windows）</th><td><code>Alt + PageUp / Alt + PageDown</code></td></tr><tr><th scope="row">前のページ / 次のページ（Mac）</th><td><code>⌘ + [ / ⌘ + ]</code></td></tr><tr><th scope="row">ペイン間の移動</th><td><code>F6 / Shift + F6</code></td></tr><tr><th scope="row">検索欄を閉じる</th><td><code>Esc</code></td></tr></tbody></table></div>
-<div class="table-wrap"><table><caption>PDF上のマウス操作</caption><thead><tr><th scope="col">機能</th><th scope="col">マウス入力</th></tr></thead><tbody><tr><th scope="row">縦スクロール</th><td><code>ホイール</code></td></tr><tr><th scope="row">横スクロール</th><td><code>Shift + ホイール</code></td></tr><tr><th scope="row">PDFの拡大・縮小</th><td><code>Ctrl / ⌘ + ホイール</code></td></tr><tr><th scope="row">PDFを掴んで移動</th><td><code>Space + ドラッグ / 中ボタン</code></td></tr></tbody></table></div>
-</section>
-<section class="manual-section" id="data">
-<h2>文書データの扱い</h2>
-<p>読み込んだPDFや翻訳モデル、ならびに画面上の本文はすべて読み取り専用として扱うため、元のファイルや表示内容をそのままの状態で保護します。テキストに対しては文字の入力や貼り付け、切り取り、削除、取り消しといった操作を省き、選択と複写に機能を集約しています。</p>
-<p>動作中の状態やキャッシュはメモリ上で管理します。そのため、原文や訳文、閲覧位置、モデル選択、設定、診断情報、および起動中に開いたPDFの一覧は、アプリを閉じた時点で消去します。また、作業用の一時ファイルやデータベース、設定、履歴、ログ、ロックファイルの生成、さらに訳文や作業状態の書き出しをすべて見送った設計により、すべての処理をメモリ内で完結させます。</p>
-<p>なお、文章や診断情報をコピーした際は、その内容がOSのクリップボードへ送られます。</p>
-</section>
-<section class="manual-section" id="troubleshooting">
-<h2>困ったときは</h2>
-<h3>モデル選択画面が現れた場合</h3>
-<p>初期設定の進め方は「<a href="#start">はじめに</a>」を、手動での切り替え手順は「<a href="#model">モデル設定</a>」をそれぞれご覧ください。</p>
-<h3>翻訳結果の調整</h3>
-<p>出力に関する各種の切り替えは「<a href="#translation">翻訳の設定</a>」で確認できます。</p>
-<h3>翻訳が途中で止まる場合</h3>
-<p>「モデル設定」の画面に現れるエラーメッセージを確かめたうえで、規定のPLaMo 3 Translate 0.8Bモデルを指定し直してください。また、分量が多いページでは入出力の許容量や空きメモリが上限へ届くことがあるため、動作中の他アプリを閉じて余力を確保すると改善する場合があります。</p>
-<h3>ファイルを開く際に支障が生じた場合</h3>
-<p>保護用の暗号がかけられた文書では入力欄が現れるため、解除用のパスワードを打ち込んでください。一部のページが壊れてエラーが生じた際でも、前後の画面へ移動すると残りの箇所を閲覧できるケースがあります。</p>
-<h3>再起動後の閲覧</h3>
-<p>終了時に作業状態が消去される仕様上、改めて起動した際は対象のPDFをもう一度指定して開いてください。</p>
-<h3>動作の異常を連絡する手順</h3>
-<p>開発元へ状況を伝える際は、まず「ヘルプ」メニューの「診断情報をコピー…」から動作環境を写し取ったうえで、外部へ公開しても安全な中身か目を通してください。そのうえで、<a href="https://github.com/matsuvr/pdf_side_by_side_translator/issues">GitHub Issues</a>へOSやアプリの版数、発生時の操作、画面の表示内容を書き添えてお送りください。なお、PDFファイルを添える場合は、あらかじめ第三者へ公開して安全な文書であるか必ず確認してください。</p>
-<h3>機能上の条件と仕様</h3>
-<p>WindowsとMacで、右ペイン上部の「画像から読み取り (OCR)」をオンにすると、ページごとに画像内の文字をオフラインで読み取ります。読み取り言語が違っていたら、言語名をクリックして正しい言語を選んでください。そのページをすぐに読み直し、同じPDFの後続ページにも選んだ言語を使います。言語名から「自動判別に戻す」を選ぶと、ページごとの判別を再開します。別のPDFを開くとOCRはオフに戻ります。</p>
-</section>
-<section class="manual-section" id="licenses">
-<h2>モデルとライセンス</h2>
-<ul>
-<li>提供元：株式会社Preferred Networks</li>
-<li>アプリ：<a href="https://github.com/matsuvr/pdf_side_by_side_translator/blob/main/LICENSE">MITライセンス</a></li>
-<li>モデル：同梱の「PLaMo-Community-ja.txt」（PLaMoコミュニティライセンス契約）</li>
-<li>依存ライブラリとフォントの権利文書：同梱の「THIRD_PARTY_NOTICES.txt」</li>
-<li>原版モデルの配布案内：<a href="https://huggingface.co/pfnet/plamo-3-translate-0.8b">Preferred Networksの公式配布ページ</a></li>
-<li>アプリ内での閲覧方法：「ヘルプ」メニューの「ライセンス…」から各文書を呼び出せます。</li>
-</ul>
-</section>
-<div class="manual-end"><a class="text-link" href="#start">ページの先頭へ移動 ↑</a><a class="text-link" href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">ダウンロードへ移動 →</a></div>
-</main>
-  </div>
-  <footer class="site-footer"><div class="shell footer-inner"><div><a class="footer-name" href="./">Offline PDF Translator</a><p>Built with PLaMo</p></div><nav aria-label="フッターナビゲーション"><a href="./">製品紹介</a> <a href="https://github.com/matsuvr/pdf_side_by_side_translator">GitHub ↗</a> <a href="https://github.com/matsuvr/pdf_side_by_side_translator/blob/main/LICENSE">MIT License ↗</a></nav></div></footer>
+  <a class="skip-link" href="#main">本文へ移動</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="./"><img src="assets/app-icon.png" width="34" height="34" alt="">Offline PDF Translator</a>
+      <nav aria-label="メインメニュー">
+        <a href="#comments">コメントの読み方</a>
+        <a href="manual.html" aria-current="page">操作マニュアル</a>
+        <a class="button" href="./#download">ダウンロード</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <div class="manual-heading">
+      <div class="shell">
+        <div class="breadcrumb"><a href="./">アプリの紹介</a><span aria-hidden="true"> / </span>操作マニュアル</div>
+        <h1>PDFを開くと、<wbr>アプリが翻訳を始めます</h1>
+        <p>このマニュアルでは、Windows版とMac版の使い方を説明します。画面は、Windows版で『不思議の国のアリス』の英語版を開いた例です。本文には中国語の校正コメントが付いています。</p>
+      </div>
+    </div>
+    <div class="shell manual-layout">
+      <aside class="manual-sidebar">
+        <nav aria-label="操作マニュアルの目次">
+          <a href="#start">起動の手順</a>
+          <a href="#read">PDFの開き方</a>
+          <a href="#comments">コメントの読み方</a>
+          <a href="#display">ページの表示</a>
+          <a href="#search">検索とコピー</a>
+          <a href="#ocr">画像の文字認識</a>
+          <a href="#translation">翻訳の設定</a>
+          <a href="#model">翻訳モデル</a>
+          <a href="#shortcuts">キー操作</a>
+          <a href="#data">文書の取り扱い</a>
+          <a href="#troubleshooting">エラーへの対処</a>
+          <a href="#licenses">利用条件</a>
+        </nav>
+      </aside>
+      <div class="manual-content">
+        <section id="start">
+          <h2>起動の手順は<wbr>配布形式によって異なります</h2>
+          <p><a href="./#download">ダウンロード欄</a>で、お使いのパソコンに合うファイルを選んでください。どの配布ファイルにも翻訳モデルが入っています。</p>
+          <h3>Windowsのインストーラー版は<wbr>スタートメニューから起動できます</h3>
+          <p>Windows 10・11のx64版が対象です。<code>offline-pdf-translator-windows-x64-setup.exe</code> を実行すると、インストーラーが現在のユーザー用にアプリを登録します。スタートメニューで「Offline PDF Translator」を選んでください。アンインストールは、Windowsの設定にあるアプリの一覧から行えます。</p>
+          <h3>ZIP版は展開したフォルダーから<wbr>起動できます</h3>
+          <p>ZIPファイルはフォルダーごと展開してください。アプリは起動時に同じフォルダーから翻訳モデルを探します。Windows版の文字認識には、同梱の <code>pdf_ocr.dll</code> も使います。</p>
+          <dl class="settings packages">
+            <dt>Windows 10・11（x64）</dt>
+            <dd><code>offline-pdf-translator-windows-x64-release.zip</code> を展開し、<code>offline-pdf-translator.exe</code> を開いてください。</dd>
+            <dt>macOS 14以降（Apple Silicon）</dt>
+            <dd><code>offline-pdf-translator-macos-arm64-release.zip</code> を展開し、<code>Offline PDF Translator.app</code> を開いてください。</dd>
+          </dl>
+          <p id="mac-first-launch">Macで初めて開くときは、macOSが起動の許可を求めることがあります。配布元が<a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases/latest">このプロジェクトのGitHubページ</a>であることを確かめたうえで、<a href="https://support.apple.com/ja-jp/102445">Appleの案内</a>をご確認ください。</p>
+        </section>
+
+        <section id="read">
+          <h2>開いたページの日本語訳が右側に表示されます</h2>
+          <p>画面左上の「PDFを開く」を押し、読みたいファイルを選んでください。PDFをアプリの画面にドラッグして開くこともできます。パスワードの入力欄が出た場合は、文書のパスワードを入力します。</p>
+          <p>左側にはPDFのページ全体が表示されます。右側には翻訳が済んだ部分から順に日本語訳が表示されます。画面下には「翻訳中」や「完了」などの処理状況と、パソコンのCPU使用率が出ます。</p>
+          <figure class="screenshot">
+            <a href="assets/alice-reader.png" aria-label="Windows版で1ページ目を開いた画面を原寸で見る">
+              <img src="assets/alice-reader.png" width="2460" height="1512" alt="左側には英語の本文と中国語のコメントがあり、右側にはそれぞれの日本語訳が表示されています。">
+            </a>
+            <figcaption><span>このページには、番号の付いたコメントが7件あります。</span><a href="assets/alice-reader.png">原寸で見る</a></figcaption>
+          </figure>
+          <p>「ファイル」メニューの「この起動中に開いたPDF」には、直近の文書が最大12件並びます。同じ文書を開き直すと、前に読んでいたページが表示されます。</p>
+        </section>
+
+        <section id="comments">
+          <h2>コメントの番号が原文と訳文の対応を示します</h2>
+          <p>付箋やハイライトに文章が書かれていると、アプリがその文章も翻訳します。「原文コメント」と「コメントの訳」には、ページごとに同じ番号が付きます。翻訳が始まる前の欄には「翻訳待ち」と表示されます。</p>
+          <h3>訳を選ぶと、対応する原文に色が付きます</h3>
+          <p>右端の「コメントの訳」で1番をクリックすると、左の「原文コメント」でも1番の背景が薄い黄色になります。PDFでは、冒頭の「sitting by her sister on the bank」が強調されます。このコメントは、英文の「bank」が川岸を指すと説明しています。</p>
+          <figure class="screenshot">
+            <a href="assets/alice-bank.png" aria-label="コメントの訳の1番を選んだ画面を原寸で見る">
+              <img src="assets/alice-bank.png" width="2240" height="1108" loading="lazy" alt="「コメントの訳」の1番と、中国語で書かれた1番のコメントが薄い黄色で示されています。英文のハイライトにはオレンジ色が重なっています。">
+            </a>
+            <figcaption><span>1番のコメントは、本文の最初の行に付いています。</span><a href="assets/alice-bank.png">原寸で見る</a></figcaption>
+          </figure>
+          <h3>原文コメントを選ぶと、付箋の位置が分かります</h3>
+          <p>今度は「原文コメント」の2番をクリックします。最初の段落の横にある付箋が光り、右端の2番に色が付きます。コメントが画面の外にあるときは、もう一方の欄が同じ番号のところまでスクロールします。</p>
+          <figure class="screenshot">
+            <a href="assets/alice-note.png" aria-label="原文コメントの2番を選んだ画面を原寸で見る">
+              <img src="assets/alice-note.png" width="2240" height="872" loading="lazy" alt="英文の余白で上の付箋が光り、左右のコメント欄では2番が選ばれています。">
+            </a>
+            <figcaption><span>2番のコメントは、アリスの心の声をどう訳すかについての提案です。</span><a href="assets/alice-note.png">原寸で見る</a></figcaption>
+          </figure>
+          <p>コメントの訳をコピーするには、文字をドラッグして選び、「選択・コピー」メニューの「コピー」を押してください。原文のコメントにも同じ操作が使えます。</p>
+        </section>
+
+        <section id="display">
+          <h2>原文の倍率と訳文の文字サイズは別々に調整できます</h2>
+          <p>原文の両脇にある矢印で前後のページに移れます。ページ番号の欄に数字を入力してEnterキーを押すと、指定したページに移ります。</p>
+          <dl class="settings">
+            <dt>原文の大きさ</dt>
+            <dd>原文の上にある「＋」「−」で倍率が変わります。倍率欄には5％から1600％までの数値を入力できます。Enterキーで確定します。「幅に合わせる」を選ぶと、ページの横幅が表示欄に収まります。「ページ全体」を選ぶと、ページの上下も収まります。</dd>
+            <dt>原文の向き</dt>
+            <dd>「表示」メニューの「左回転」か「右回転」を選ぶと、画面上のページが90度ずつ回転します。</dd>
+            <dt>訳文の文字サイズ</dt>
+            <dd>「表示」メニューの「訳文の文字サイズ…」で、4から200までのポイント数を指定します。初期値は11ポイントです。左右のコメント欄の文字も同じ大きさに変わります。</dd>
+            <dt>左右の幅</dt>
+            <dd>画面中央の境界線をドラッグすると、左右の幅が変わります。「表示」メニューの「左右を均等にする」で元の幅に戻せます。</dd>
+          </dl>
+        </section>
+
+        <section id="search">
+          <h2>アプリはPDFに埋め込まれた本文を検索します</h2>
+          <p>「選択・コピー」メニューの「PDF内を検索…」を選び、検索欄に語句を入力してください。「次へ」を押すと、一致した語句に色が付きます。「前へ」を押すと、一つ前の結果に戻ります。英字の表記を区別するときは「英字の大文字・小文字を区別」にチェックを入れます。</p>
+          <figure class="screenshot">
+            <a class="detail search-detail" href="assets/alice-search.png" aria-label="Rabbitの検索結果を原寸で見る">
+              <img src="assets/alice-search.png" width="2240" height="923" loading="lazy" alt="検索欄に「Rabbit」と入力すると、章の題名「Down the Rabbit-Hole」の中の「Rabbit」に色が付きます。">
+            </a>
+            <figcaption><span>検索欄の「×」で検索を終えられます。</span><a href="assets/alice-search.png">画面全体を見る</a></figcaption>
+          </figure>
+          <p>原文や訳文の一部をドラッグして「選択・コピー」の「コピー」を選ぶと、選んだ文字がクリップボードに入ります。「ページの原文をコピー」を選ぶと、アプリがそのページから読み取った本文をまとめてコピーできます。</p>
+        </section>
+
+        <section id="ocr">
+          <h2>スキャンした文書では、アプリが画像から文字を読み取ります</h2>
+          <p>PDFから取り出した本文が空の場合、アプリは自動で文字認識（OCR）を試みます。本文に文字化けを示す置換文字が含まれる場合も、アプリは画像からの読み取りを試みます。文字認識は53言語に対応し、オフラインで動作します。</p>
+          <p>画像から読み取る方法を指定するには、訳文の上にある「画像から読み取り (OCR)」をオンにします。「自動判定」では、アプリがページごとに言語を判定します。</p>
+          <p>読み取り結果が原文と違う場合は、「自動判定」をクリックして原文の言語を選んでください。アプリは表示中のページを読み直し、同じ文書の次のページにも指定した言語を使います。言語名のメニューで「自動判定」を選ぶと、ページごとの判定に戻ります。別のPDFを開くと、スイッチはオフに戻ります。</p>
+        </section>
+
+        <section id="translation">
+          <h2>日本語訳の文体は「翻訳」メニューで選べます</h2>
+          <p>翻訳モデルは原文の言語を自動で判定します。日本語訳の文体には「標準文体」と「やさしい文体」があります。初期設定は「標準文体」です。</p>
+          <p>「現在ページを自動翻訳」には、起動時にチェックが入っています。原文を先に読みたいときは、チェックを外してください。もう一度チェックを入れると、アプリが自動翻訳を再開します。</p>
+        </section>
+
+        <section id="model">
+          <h2>アプリは同梱の翻訳モデルを使います</h2>
+          <p>アプリは、株式会社Preferred Networksの「PLaMo 3 Translate 0.8B」で翻訳します。このモデルは、英語や中国語、日本語を含む53言語に対応しています。Windows版ではCPUが翻訳を処理します。Mac版ではApple SiliconのGPUが処理を担います。</p>
+          <p>翻訳モデルのファイル名は <code>plamo-3-translate-0.8b-Q4_K_M.gguf</code> です。通常はアプリと同じフォルダーに置きます。別の場所にある場合は、「モデル設定」の「モデルを選択…」からこのファイルを開いてください。</p>
+        </section>
+
+        <section id="shortcuts">
+          <h2>ページの移動には<wbr>キーボードも使えます</h2>
+          <p>原文をクリックすると、左右の矢印キーでページを移動できます。上下の矢印キーやPage Up、Page Downは、表示中のページを上下にスクロールします。</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th scope="col">操作</th><th scope="col">Windows</th><th scope="col">Mac</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">PDFを開く</th><td>Ctrl + O</td><td>⌘ + O</td></tr>
+                <tr><th scope="row">文書を閉じる</th><td>Ctrl + W</td><td>⌘ + W</td></tr>
+                <tr><th scope="row">ページ番号欄へ移る</th><td>Ctrl + G</td><td>⌘ + G</td></tr>
+                <tr><th scope="row">前のページへ移る</th><td>Ctrl + [</td><td>⌘ + [</td></tr>
+                <tr><th scope="row">次のページへ移る</th><td>Ctrl + ]</td><td>⌘ + ]</td></tr>
+                <tr><th scope="row">ページ全体を表示する</th><td>Ctrl + 0</td><td>⌘ + 0</td></tr>
+                <tr><th scope="row">PDF内を検索する</th><td>Ctrl + F</td><td>⌘ + F</td></tr>
+                <tr><th scope="row">次の検索結果へ移る</th><td colspan="2">F3（検索欄ではEnterも使えます）</td></tr>
+                <tr><th scope="row">前の検索結果へ移る</th><td colspan="2">Shift + F3（検索欄ではShift + Enterも使えます）</td></tr>
+                <tr><th scope="row">検索欄を閉じる</th><td colspan="2">Esc</td></tr>
+                <tr><th scope="row">選択範囲をコピーする</th><td>Ctrl + C</td><td>⌘ + C</td></tr>
+                <tr><th scope="row">操作中の欄を全選択する</th><td>Ctrl + A</td><td>⌘ + A</td></tr>
+                <tr><th scope="row">モデルを選ぶ</th><td>Ctrl + ,</td><td>⌘ + ,</td></tr>
+                <tr><th scope="row">アプリを終了する</th><td>Ctrl + Q</td><td>⌘ + Q</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>原文の上でマウスのホイールを回すと、ページが上下に動きます。Shiftキーを押しながら回すと、左右に動きます。WindowsではCtrlキー、Macでは⌘キーを押しながら回すと、原文の倍率が変わります。</p>
+          <p>拡大したページは、マウスの中ボタンを押したままドラッグして動かせます。原文をクリックしてから、スペースキーを押しながらドラッグしても同じ操作ができます。</p>
+        </section>
+
+        <section id="data">
+          <h2>アプリは文書を読み取り専用で開きます</h2>
+          <p>アプリは原文や訳文を読むためのものです。本文やコメントは、必要な範囲を選んでコピーできます。元のPDFは開いたときの内容を保ちます。</p>
+          <p>翻訳や文字認識はお使いのパソコンの中で行われます。アプリは訳文や閲覧位置、開いた文書の一覧、設定をメモリ上で管理します。アプリを終了すると、これらの情報は消えます。次に起動したときは「PDFを開く」から文書を選んでください。</p>
+          <p>コピーした文章や診断情報は、OSのクリップボードに渡ります。コピーした後のデータはOSが管理します。</p>
+        </section>
+
+        <section id="troubleshooting">
+          <h2>画面下のメッセージが処理の状況を示します</h2>
+          <dl class="settings">
+            <dt>翻訳モデルに関するエラー</dt>
+            <dd>アプリと同じフォルダーに同梱のGGUFファイルがあるか確かめてください。ファイルの場所は<a href="#model">「モデル設定」から指定できます</a>。</dd>
+            <dt>「自動翻訳オフ」の表示</dt>
+            <dd>「翻訳」メニューの「現在ページを自動翻訳」にチェックを入れてください。</dd>
+            <dt>本文の読み取りに関するエラー</dt>
+            <dd>スキャンした文書では、原文の向きを確認し、<a href="#ocr">画像の読み取り言語</a>を指定してください。</dd>
+            <dt>「〔反復のため、この箇所の訳を省略〕」の表示</dt>
+            <dd>同じ語句が繰り返されると、アプリは原文を短く区切って訳します。それでも繰り返しが続くと、その箇所にこの表示を入れて先に進みます。</dd>
+          </dl>
+          <h3>診断情報は「ヘルプ」から確認できます</h3>
+          <p>「診断情報をコピー…」を選ぶと、診断情報が画面に表示されます。内容を確認して「コピー」を押すと、情報がクリップボードに入ります。<a href="https://github.com/matsuvr/pdf_side_by_side_translator/issues">GitHub Issues</a>で不具合を報告する際は、公開してよい情報かを確かめたうえで、OSやアプリのバージョン、発生時の操作をお知らせください。</p>
+        </section>
+
+        <section id="licenses">
+          <h2>翻訳モデルにはPLaMoコミュニティライセンスが適用されます</h2>
+          <p>翻訳モデルの利用条件は、配布ファイルに入っている <code>PLaMo-Community-ja.txt</code> に記載されています。PDFを開く前の画面にある「PLaMoコミュニティライセンス契約」からも確認できます。提供元の株式会社Preferred Networksは、<a href="https://huggingface.co/pfnet/plamo-3-translate-0.8b">モデルの配布ページ</a>で対応言語などを案内しています。</p>
+          <p>アプリ本体には<a href="https://github.com/matsuvr/pdf_side_by_side_translator/blob/main/LICENSE">MITライセンス</a>が適用されます。ライブラリなどの利用条件は、「ヘルプ」メニューの「ライセンス…」か、同梱の <code>THIRD_PARTY_NOTICES.txt</code> で確認できます。</p>
+        </section>
+        <nav class="manual-end" aria-label="ページ内の移動"><a href="#main">マニュアルの先頭へ</a><a href="./#download">ダウンロードへ</a></nav>
+      </div>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div><a class="brand" href="./"><img src="assets/app-icon.png" width="28" height="28" alt="">Offline PDF Translator</a>
+        <p lang="en">Built with PLaMo</p>
+      </div>
+      <nav aria-label="関連情報">
+        <a href="manual.html#licenses">ライセンス</a>
+        <a href="https://github.com/matsuvr/pdf_side_by_side_translator">ソースコード</a>
+        <a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">配布ページ</a>
+      </nav>
+    </div>
+    <p class="shell credit">画面の日本語訳はPLaMoが生成したものです。この訳文を使って学習したモデルには、<a href="https://github.com/matsuvr/pdf_side_by_side_translator/blob/main/licenses/PLaMo-Community-ja.txt#L59-L67">PLaMoコミュニティライセンス契約</a>が適用されます。</p>
+  </footer>
 </body>
 </html>
