@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#203e5c">
-  <meta name="description" content="Offline PDF Translatorは、PDFの本文やコメントをパソコン上で日本語に訳します。コメントの訳をクリックすると、PDFのどこに付いたコメントかが分かります。">
+  <meta name="description" content="Offline PDF Translatorは外国語のPDFを手元のパソコンで日本語に訳す。翻訳は完全にオフラインで行う。飛行機の中でも長い資料をページごとに読み進められる。">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="PDFの原文と日本語訳が左右に並びます｜Offline PDF Translator">
-  <meta property="og:description" content="アプリがPDFの本文やコメントをオフラインで日本語に訳します。コメントを選ぶと、PDFの該当箇所に色が付きます。">
+  <meta property="og:title" content="外国語のPDFが完全オフラインで読める｜Offline PDF Translator">
+  <meta property="og:description" content="翻訳はすべて手元のパソコンで完結する。読みたいページを開くと原文の隣に日本語訳が順に表示される。">
   <meta property="og:url" content="https://matsuvr.github.io/pdf_side_by_side_translator/">
-  <meta property="og:image" content="https://matsuvr.github.io/pdf_side_by_side_translator/assets/alice-bank.png">
-  <meta property="og:image:alt" content="『不思議の国のアリス』の英文と中国語のコメントが、右側に日本語で表示されています。">
+  <meta property="og:image" content="https://matsuvr.github.io/pdf_side_by_side_translator/assets/alice-reading.png">
+  <meta property="og:image:alt" content="『不思議の国のアリス』の英文が左側にあり右側に日本語訳が並ぶ">
   <link rel="canonical" href="https://matsuvr.github.io/pdf_side_by_side_translator/">
   <link rel="icon" type="image/png" href="assets/app-icon.png">
   <link rel="stylesheet" href="assets/style.css">
-  <title>PDFの原文と日本語訳が左右に並びます｜Offline PDF Translator</title>
+  <title>外国語のPDFが完全オフラインで読める｜Offline PDF Translator</title>
 </head>
 <body>
   <a class="skip-link" href="#main">本文へ移動</a>
@@ -22,7 +22,7 @@
     <div class="shell header-inner">
       <a class="brand" href="./"><img src="assets/app-icon.png" width="34" height="34" alt="">Offline PDF Translator</a>
       <nav aria-label="メインメニュー">
-        <a href="#features">コメントの読み方</a>
+        <a href="#features">アプリの特長</a>
         <a href="manual.html">操作マニュアル</a>
         <a class="button" href="#download">ダウンロード</a>
       </nav>
@@ -31,63 +31,57 @@
   <main id="main">
     <section class="hero">
       <div class="shell">
-        <h1>PDFを開くと、<wbr>原文の右に日本語訳が並びます</h1>
-        <p class="lead">Offline PDF Translatorは、PDFの本文やコメントをページごとに日本語に訳す閲覧用アプリです。<br>翻訳にはパソコン内のモデルを使うため、アプリはオフラインで動きます。</p>
+        <h1>外国語のPDFが<wbr>完全オフラインで読める</h1>
+        <p class="lead">「Offline PDF Translator」は外国語のPDFを手元のパソコンで日本語に訳す。<br>読みたいページを開くと原文の隣に訳文が並ぶ。長い資料も軽快に読み進められる。</p>
         <figure class="screenshot">
-          <a href="assets/alice-bank.png" aria-label="コメントの訳を選んだ画面を原寸で開く">
-            <img src="assets/alice-bank.png" width="2240" height="1108" fetchpriority="high" alt="左側の英文で「sitting by her sister on the bank」に色が付き、中国語のコメントと右端の日本語訳で同じ1番の背景が薄い黄色になっています。">
+          <a href="assets/alice-reading.png" aria-label="原文と日本語訳が並ぶ画面を原寸で見る">
+            <img src="assets/alice-reading.png" width="2240" height="1125" fetchpriority="high" alt="『不思議の国のアリス』第1章の英語の原文が左側にあり右側に日本語訳が並ぶ">
           </a>
           <figcaption>
-            <span>『不思議の国のアリス』の英文には、中国語の校正コメントが付いています。右端の1番の訳を選ぶと、「bank」を含む一節に色が付きます。</span>
-            <a href="assets/alice-bank.png">原寸で見る</a>
+            <span>『不思議の国のアリス』をWindows版で開いた例。英文の右側に日本語訳が並ぶ。</span>
+            <a href="assets/alice-reading.png">原寸で見る</a>
           </figcaption>
         </figure>
       </div>
     </section>
 
-    <section class="shell section" id="features">
-      <h2>コメントを選ぶと、<wbr>PDFのどこに付いたかが分かります</h2>
-      <p>アプリは、付箋やハイライトに書かれたコメントを読み取り、原文と日本語訳に同じ番号を付けます。右端の「コメントの訳」をクリックすると、対応する「原文コメント」とPDFの該当箇所に色が付きます。</p>
-      <p>「原文コメント」をクリックすると、右端に対応する訳が示されます。下の例では、編集者がアリスの心の声を疑問文のまま訳すよう求めています。</p>
-      <figure class="screenshot">
-        <a class="note-detail" href="assets/alice-note.png" aria-label="原文コメントの2番を選んだ画面を原寸で開く">
-          <span class="detail note-source"><img src="assets/alice-note.png" width="2240" height="872" loading="lazy" alt="「原文コメント」の2番を選ぶと、英文の最初の段落の横にある付箋がオレンジ色に光ります。"></span>
-          <span class="detail note-translation"><img src="assets/alice-note.png" width="2240" height="872" loading="lazy" alt="「コメントの訳」の2番には、疑問のニュアンスを残してほしいという依頼が表示されています。"></span>
-        </a>
-        <figcaption>
-          <span>2番のコメントを選ぶと、最初の段落の横にある付箋が光ります。図はWindows版の画面の一部です。</span>
-          <a href="assets/alice-note.png">画面全体を見る</a>
-        </figcaption>
-      </figure>
-      <a class="more" href="manual.html#comments">マニュアルでコメントの操作を確認する</a>
-    </section>
+    <div class="shell section uses" id="features">
+      <section>
+        <h2>飛行機の中でも外国語の資料が読める</h2>
+        <p>出張先の会議で使う英文の報告書を搭乗前にパソコンに保存しておく。翻訳に必要なものはすべてアプリにそろっている。機内モードのまま報告書を日本語で読める。</p>
+        <a href="manual.html#start">出発前の準備</a>
+      </section>
+      <section>
+        <h2>社外秘の資料も手元で翻訳できる</h2>
+        <p>PDFの読み取りから翻訳までの処理はすべて社内のパソコンで完結する。訳文や閲覧履歴はアプリがメモリ上で管理する。アプリを終了するとこれらの情報は消える。</p>
+        <a href="manual.html#data">文書の取り扱い</a>
+      </section>
+    </div>
 
     <section class="reading">
       <div class="shell section">
-        <h2>ページをめくると、<wbr>訳文も切り替わります</h2>
-        <div class="topics">
-          <div>
-            <h3>日本語訳が順に表示されます</h3>
-            <p>アプリは表示中のページを読み取り、訳ができたところから右側に表示します。原文の倍率と訳文の文字サイズは別々に調整できます。</p>
-            <a href="manual.html#read">ページの移動と表示の調整</a>
-          </div>
-          <div>
-            <h3>アプリが画像の文字を読み取ります</h3>
-            <p>紙の資料をスキャンしたPDFでは、アプリが文字認識（OCR）を使って本文を読み取ります。読み取り言語は手動でも指定できます。</p>
-            <a href="manual.html#ocr">読み取り言語の選び方</a>
-          </div>
-          <div>
-            <h3>翻訳はパソコンの中で完結します</h3>
-            <p>同梱の翻訳モデルは、日本語を含む53言語に対応しています。アプリは訳文や閲覧位置をメモリ上で管理し、終了時に消去します。</p>
-            <a href="manual.html#data">文書の取り扱い</a>
-          </div>
-        </div>
+        <h2>翻訳は読みたいページから始まる</h2>
+        <p>100ページの報告書でも結論が載った最終ページから読める。ページ番号に「100」と入力してEnterキーを押すとそのページの翻訳が始まる。訳文は冒頭から順に表示される。</p>
+        <p>翻訳の途中でもページをめくれる。前のページに戻るとアプリはメモリに残っている訳文をすぐに表示する。</p>
+        <figure class="screenshot">
+          <a href="assets/alice-translating.png" aria-label="2ページ目の翻訳が進む様子を原寸で見る">
+            <img src="assets/alice-translating.png" width="2240" height="994" loading="lazy" alt="ページ番号は2に変わった。右側には「翻訳中」の表示とともに冒頭の日本語訳が出ている">
+          </a>
+          <figcaption><span>2ページ目の翻訳が進む間も冒頭から訳文を読める。</span><a href="assets/alice-translating.png">原寸で見る</a></figcaption>
+        </figure>
+        <nav class="guide-links" aria-label="主な操作">
+          <a href="manual.html#display">ページの移動</a>
+          <a href="manual.html#search">本文の検索</a>
+          <a href="manual.html#ocr">スキャンした資料の読み取り</a>
+          <a href="manual.html#comments">コメントの翻訳</a>
+          <a href="manual.html#translation">訳文の設定</a>
+        </nav>
       </div>
     </section>
 
     <section class="shell section" id="download">
-      <h2>アプリはWindowsとMacで使えます</h2>
-      <p>お使いのパソコンに合うファイルを選んでください。どのファイルにも翻訳モデルが入っています。</p>
+      <h2>アプリはWindowsとMacで使える</h2>
+      <p>どの配布ファイルにも翻訳モデル「PLaMo 3 Translate 0.8B」が入っている。このモデルは日本語を含む53言語に対応している。</p>
       <dl class="downloads">
         <div>
           <dt>Windows 10・11（x64）</dt>
@@ -101,7 +95,7 @@
           <dd><a class="button" href="https://github.com/matsuvr/pdf_side_by_side_translator/releases/latest/download/offline-pdf-translator-macos-arm64-release.zip">Mac版（ZIP）</a></dd>
         </div>
       </dl>
-      <p>初めて使う方は、<a href="manual.html#start">起動までの手順</a>と<a href="manual.html#licenses">翻訳モデルの利用条件</a>をご確認ください。<a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases/latest">GitHubの配布ページ</a>には、ファイルの照合に使うSHA-256の値があります。</p>
+      <p>操作マニュアルには<a href="manual.html#start">起動までの手順</a>と<a href="manual.html#licenses">翻訳モデルの利用条件</a>を掲載している。ファイルの照合に使うSHA-256の値は<a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases/latest">GitHubの配布ページ</a>で確認できる。</p>
     </section>
   </main>
   <footer class="site-footer">
@@ -115,7 +109,7 @@
         <a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">配布ページ</a>
       </nav>
     </div>
-    <p class="shell credit">画面の日本語訳はPLaMoが生成したものです。この訳文を使って学習したモデルには、<a href="https://github.com/matsuvr/pdf_side_by_side_translator/blob/main/licenses/PLaMo-Community-ja.txt#L59-L67">PLaMoコミュニティライセンス契約</a>が適用されます。</p>
+    <p class="shell credit">画面の日本語訳はPLaMoが生成したものだ。この訳文を使って学習したモデルには<a href="https://github.com/matsuvr/pdf_side_by_side_translator/blob/main/licenses/PLaMo-Community-ja.txt#L59-L67">PLaMoコミュニティライセンス契約</a>が適用される。</p>
   </footer>
 </body>
 </html>
