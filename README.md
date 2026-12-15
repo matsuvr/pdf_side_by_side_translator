@@ -6,7 +6,7 @@ Built with PLaMo
 
 ## 使い方
 
-Windows版はGitHub ReleasesからZIP版とインストーラー版を入手できます。インストーラー版は `offline-pdf-translator-windows-x64-setup.exe` を実行してセットアップします。ZIP版はフォルダーごと展開します。[GitHub Releases](https://github.com/matsuvr/pdf_side_by_side_translator/releases)
+Windows版の配布形式はZIPとMSIXです。MSIX版はWindows 10 バージョン1809以降またはWindows 11のx64環境で、`offline-pdf-translator-windows-x64.msix` を開いてインストールします。ZIP版はフォルダーごと展開します。[GitHub Releases](https://github.com/matsuvr/pdf_side_by_side_translator/releases)
 
 1. Windowsのインストーラー版はスタートメニューの「Offline PDF Translator」、ZIP版は `offline-pdf-translator.exe`、Macは `Offline PDF Translator.app` を起動します。
 2. 「PDFを開く」で文書を選びます。矢印またはページ番号で移動できます。
@@ -25,7 +25,7 @@ Windows版はGitHub ReleasesからZIP版とインストーラー版を入手で�
 | 翻訳 | Rust製CPU推論 | llama.cppのMetal推論 |
 | 同梱モデル | `plamo-3-translate-0.8b-Q4_K_M.gguf` | `plamo-3-translate-0.8b-Q4_K_M.gguf` |
 
-モデルはWindowsでは実行ファイル、Macではアプリバンドルの隣に置きます。アプリはモデルを読み取り専用で開きます。PDF・原文・訳文・閲覧位置・キャッシュはセッション中だけ使用します。
+同梱モデルはWindowsでは実行ファイル、Macではアプリバンドルの隣に配置されます。アプリはモデルを読み取り専用で開きます。PDF・原文・訳文・閲覧位置・キャッシュはセッション中だけ使用します。
 
 公開済みの旧版の操作は、対応するリリースとマニュアルに記載しています。[リリース](https://github.com/matsuvr/pdf_side_by_side_translator/releases) · [公開版のマニュアル](https://matsuvr.github.io/pdf_side_by_side_translator/manual.html)
 

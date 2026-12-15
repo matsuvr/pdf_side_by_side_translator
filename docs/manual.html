@@ -229,8 +229,8 @@
               <tbody>
                 <tr>
                   <th scope="row" rowspan="2">Windows 10 / 11（x64）</th>
-                  <td>インストーラー版</td>
-                  <td><code>offline-pdf-translator-windows-x64-setup.exe</code></td>
+                  <td>インストーラー版（MSIX、Windows 10 バージョン1809以降）</td>
+                  <td><code>offline-pdf-translator-windows-x64.msix</code></td>
                   <td>スタートメニューの「Offline PDF Translator」</td>
                 </tr>
                 <tr>
@@ -255,12 +255,14 @@
 
           <h3 id="setup-windows">2.2. Windowsへの導入と起動</h3>
 
-          <h4>インストーラー版を使用する場合</h4>
+          <h4>インストーラー版（MSIX）を使用する場合</h4>
           <ol class="steps">
-            <li>ダウンロードした <code>offline-pdf-translator-windows-x64-setup.exe</code> を実行します。</li>
+            <li>ダウンロードした <code>offline-pdf-translator-windows-x64.msix</code> をダブルクリックして、アプリ インストーラーで開きます。</li>
             <li>画面の指示に従ってインストールを完了します。</li>
             <li>Windowsのスタートメニューから「Offline PDF Translator」を選択して起動します。</li>
           </ol>
+
+          <p>旧EXEインストーラー版から移行する場合は、Windowsの設定から旧版をアンインストールしてからMSIX版をインストールします。</p>
 
           <h4>ポータブル版（ZIP）を使用する場合</h4>
           <ol class="steps">

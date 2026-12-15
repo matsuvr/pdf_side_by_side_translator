@@ -10,8 +10,10 @@ import sys
 import tempfile
 import time
 import zipfile
+from xml.sax.saxutils import quoteattr
 from build import MAC, ROOT, TARGET, PRODUCT, EXE, build, copy_model, stage_reader_files, run
 from common import model_spec, sha256
+from generate_icons import png
 
 
 def verify_windows_startup(restored):
@@ -94,63 +96,75 @@ def write_verified_archive(stage, destination):
         archive.rename(destination)
 
 
-def find_makensis():
-    on_path = shutil.which("makensis.exe")
+def find_windows_sdk_tool(name):
+    on_path = shutil.which(name)
     if on_path:
         return Path(on_path)
-    for variable in ("ProgramFiles(x86)", "ProgramFiles"):
-        if directory := os.environ.get(variable):
-            candidate = Path(directory) / "NSIS" / "makensis.exe"
-            if candidate.is_file():
-                return candidate
-    raise FileNotFoundError("Install NSIS 3 or add its makensis.exe to PATH.")
+    sdk_dir = os.environ.get("WindowsSdkDir")
+    if not sdk_dir:
+        sdk_dir = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10"
+    candidates = [path for path in (Path(sdk_dir) / "bin").glob(f"*/x64/{name}")
+                  if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", path.parent.parent.name)
+                  and path.is_file()]
+    if candidates:
+        return max(candidates, key=lambda path: tuple(map(int, path.parent.parent.name.split("."))))
+    raise FileNotFoundError(f"Install the Windows SDK or add {name} to PATH.")
 
 
-def write_windows_installer(stage, destination, makensis):
+def windows_publisher(certificate):
+    env = dict(os.environ, PDF_TRANSLATOR_SIGNING_THUMBPRINT=certificate)
+    return subprocess.check_output([
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+        "(Get-Item -LiteralPath ('Cert:\\CurrentUser\\My\\' + "
+        "$env:PDF_TRANSLATOR_SIGNING_THUMBPRINT) -ErrorAction Stop).Subject",
+    ], cwd=ROOT, env=env, encoding="utf-8").strip()
+
+
+def write_windows_installer(stage, destination, makeappx, publisher):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
     version = next(p["version"] for p in metadata["packages"] if p["name"] == "pdf-windows-viewer")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError(f"Installer requires a three-part version: {version}")
-    files = sorted(stage.iterdir())
-    for file in files:
-        if not file.is_file() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", file.name):
-            raise ValueError(f"Expected a Windows payload file with a simple name: {file}")
-    manifest = destination.parent / "payload.nsh"
-    manifest.write_text(''.join(f'!insertmacro PayloadFile "{file.name}"\n' for file in files),
-                        encoding="ascii")
-    size_kib = (sum(file.stat().st_size for file in files) + 1023) // 1024
-    run([makensis, "/WX", "/INPUTCHARSET", "UTF8", f"/DVERSION={version}",
-         f"/DPLATFORM_PAYLOAD={stage}", f"/DPAYLOAD_LIST={manifest}",
-         f"/DSIZE_KIB={size_kib}", f"/DSETUP_FILE={destination}",
-         ROOT / "apps/windows/installer.nsi"])
+    if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            or any(int(part) > 65535 for part in version.split("."))):
+        raise ValueError(f"MSIX requires a three-part version with components in 0..65535: {version}")
+    template = (ROOT / "apps/windows/AppxManifest.xml.in").read_text(encoding="utf-8")
+    manifest = template.format(publisher=quoteattr(publisher), version=version + ".0", executable=EXE + ".exe")
+    (stage / "AppxManifest.xml").write_text(manifest, encoding="utf-8")
+    assets = stage / "Assets"
+    assets.mkdir()
+    for name, size in (("StoreLogo", 50), ("Square44x44Logo", 44), ("Square150x150Logo", 150)):
+        (assets / (name + ".png")).write_bytes(png(size))
+    run([makeappx, "pack", "/d", stage, "/p", destination, "/no"])
 
 
-def sign_windows(binary, certificate):
-    run(["signtool", "sign", "/sha1", certificate, "/fd", "SHA256", binary])
-    run(["signtool", "verify", "/pa", binary])
+def sign_windows(signtool, binary, certificate):
+    run([signtool, "sign", "/sha1", certificate, "/fd", "SHA256", binary])
+    run([signtool, "verify", "/pa", binary])
 
 
 def package(args):
     if args.target != TARGET + "-release":
         raise ValueError("Package on the target operating system.")
-    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
-        raise ValueError("Commit reviewed changes before creating a release archive.")
     if (args.mac_identity or args.notary_profile) and not MAC:
         raise ValueError("Apple signing requires a Mac.")
     if args.notary_profile and not args.mac_identity:
         raise ValueError("Notarization requires --mac-identity.")
-    if args.windows_cert and (MAC or not re.fullmatch(r"[A-Fa-f0-9]{40}", args.windows_cert)):
+    if args.windows_cert and (sys.platform != "win32" or not re.fullmatch(r"[A-Fa-f0-9]{40}", args.windows_cert)):
         raise ValueError("Expected a Windows certificate thumbprint.")
-    if args.windows_installer and sys.platform != "win32":
-        raise ValueError("NSIS packaging requires Windows.")
-    makensis = find_makensis() if args.windows_installer else None
+    if args.windows_installer and (sys.platform != "win32" or not args.windows_cert):
+        raise ValueError("MSIX packaging requires Windows and --windows-cert.")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
+        raise ValueError("Commit reviewed changes before creating a release archive.")
+    signtool = find_windows_sdk_tool("signtool.exe") if args.windows_cert else None
+    makeappx = find_windows_sdk_tool("makeappx.exe") if args.windows_installer else None
+    publisher = windows_publisher(args.windows_cert) if makeappx else None
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     dist = ROOT / "dist" / args.target / revision[:12]
     dist.mkdir(parents=True, exist_ok=True)
     archive = dist / ("offline-pdf-translator-" + args.target + ".zip")
-    installer = dist / "offline-pdf-translator-windows-x64-setup.exe"
-    destinations = [archive, installer] if makensis else [archive]
+    installer = dist / "offline-pdf-translator-windows-x64.msix"
+    destinations = [archive, installer] if makeappx else [archive]
     for destination in destinations:
         if destination.exists():
             raise FileExistsError(destination)
@@ -171,15 +185,14 @@ def package(args):
                 run(["ditto", "-c", "-k", "--keepParent", bundle, submission])
                 run(["xcrun", "notarytool", "submit", submission, "--keychain-profile", args.notary_profile, "--wait"])
                 run(["xcrun", "stapler", "staple", bundle])
-        if args.windows_cert:
+        if signtool:
             for binary in [stage / (EXE + ".exe"), stage / "pdf_ocr.dll"]:
-                sign_windows(binary, args.windows_cert)
+                sign_windows(signtool, binary, args.windows_cert)
         write_verified_archive(stage, temp / archive.name)
-        if makensis:
-            setup = temp / installer.name
-            write_windows_installer(stage, setup, makensis)
-            if args.windows_cert:
-                sign_windows(setup, args.windows_cert)
+        if makeappx:
+            msix = temp / installer.name
+            write_windows_installer(stage, msix, makeappx, publisher)
+            sign_windows(signtool, msix, args.windows_cert)
         for destination in destinations:
             (temp / destination.name).rename(destination)
     for destination in destinations:
@@ -189,8 +202,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--target", default=TARGET + "-release")
     p.add_argument("--model-file", required=True, type=Path)
-    p.add_argument("--windows-cert")
-    p.add_argument("--windows-installer", action="store_true", help="Build an NSIS installer alongside the ZIP")
+    p.add_argument("--windows-cert", help="Code-signing certificate thumbprint in CurrentUser\\My")
+    p.add_argument("--windows-installer", action="store_true",
+                   help="Build a signed MSIX alongside the ZIP (requires --windows-cert)")
     p.add_argument("--mac-identity")
     p.add_argument("--notary-profile")
     package(p.parse_args())
