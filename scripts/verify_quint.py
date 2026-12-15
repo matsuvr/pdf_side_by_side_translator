@@ -11,17 +11,31 @@ from common import ROOT
 
 FORMAL = ROOT / "formal"
 CLI = FORMAL / "node_modules/@informalsystems/quint/dist/src/cli.js"
+SPECS = ("caches", "decode", "navigation", "pool", "reader")
 
 
-def verify(directory, models_only):
+def run_check(args, *, summary, **kwargs):
+    if not summary:
+        return subprocess.run(args, **kwargs)
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
+    if result.returncode:
+        sys.stderr.buffer.write(result.stdout)
+        sys.stderr.buffer.flush()
+    return result
+
+
+def verify(directory, models_only, summary, specs=None):
     scratch_env = dict(os.environ, TMP=str(directory), TEMP=str(directory), TMPDIR=str(directory))
 
     def quint(command, spec, *args):
-        print(f"\n{command} {spec.name}", flush=True)
-        subprocess.run(["node", CLI, command, spec, *args], cwd=directory, env=scratch_env, check=True)
+        if not summary:
+            print(f"\n{command} {spec.name}", flush=True)
+        run_check(["node", CLI, command, spec, *args], cwd=directory,
+                  env=scratch_env, summary=summary).check_returncode()
 
     tlc = ["--backend=tlc", f"--tlc-config={FORMAL / 'tlc.json'}", "--verbosity=3"]
-    for name in ("caches", "decode", "navigation", "pool", "reader"):
+    selected = SPECS if specs is None else dict.fromkeys(specs)
+    for name in selected:
         spec = FORMAL / f"{name}.qnt"
         quint("typecheck", spec)
         emit_traces = spec.stem == "navigation" and not models_only
@@ -37,26 +51,29 @@ def verify(directory, models_only):
                   "--temporal=finishesAfterLastRequest,publishesSuccessfulTranslation")
             quint("verify", spec, *tlc, "--main=readableDocument", "--temporal=showsTranslation")
 
-    if not models_only:
+    if models_only:
+        return
+    failures = []
+    if "navigation" in selected:
         cases = sorted(directory.glob("case-*.json"))
         samples = sorted(directory.glob("sample-*.json"))
         if not cases or len(samples) != 4:
             raise RuntimeError("Quint did not produce the expected navigation traces")
         from replay_quint import replay
-        failures = []
         try:
             replay(reader_library(), cases + samples, directory)
         except (AssertionError, RuntimeError, subprocess.CalledProcessError) as error:
             failures.append(f"C ABI replay: {error}")
-        cargo = ["cargo", "test", "--locked", "--release"]
-        if subprocess.run([*cargo, "--workspace", "--no-fail-fast"], cwd=ROOT).returncode:
+    cargo = ["cargo", "test", "--locked", "--release"]
+    if specs is None:
+        if run_check([*cargo, "--workspace", "--no-fail-fast"], cwd=ROOT, summary=summary).returncode:
             failures.append("Rust workspace tests failed")
-        if os.environ.get("OPT_GGUF_TEST_MODEL"):
-            if subprocess.run([*cargo, "-p", "plamo3-translate-rs", "--test", "page_limit",
-                               "--", "--ignored"], cwd=ROOT).returncode:
-                failures.append("GGUF model token boundary test failed")
-        if failures:
-            raise RuntimeError("\n".join(failures))
+    if "decode" in selected and os.environ.get("OPT_GGUF_TEST_MODEL"):
+        if run_check([*cargo, "-p", "plamo3-translate-rs", "--test", "page_limit",
+                      "--", "--ignored"], cwd=ROOT, summary=summary).returncode:
+            failures.append("GGUF model token boundary test failed")
+    if failures:
+        raise RuntimeError("\n".join(failures))
 
 
 def reader_library():
@@ -75,16 +92,20 @@ def reader_library():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--spec", choices=SPECS, nargs="+",
+                        help="check selected specifications and skip workspace-wide Rust tests")
+    parser.add_argument("--summary", action="store_true",
+                        help="show Quint and Cargo test output only for failed commands")
     parser.add_argument("--models-only", action="store_true",
-                        help="run all Quint checks without building the native reader")
+                        help="run Quint checks without building the native reader")
     args = parser.parse_args()
-    if not args.models_only and not __debug__:
+    if not args.models_only and (args.spec is None or "navigation" in args.spec) and not __debug__:
         parser.exit(1, "Run without Python -O so the ABI replay assertions are enabled.\n")
     if not CLI.is_file():
         parser.exit(1, "Install the locked development tools with: npm ci --prefix formal\n")
     try:
         with tempfile.TemporaryDirectory(prefix="pdf-viewer-quint-") as directory:
-            verify(Path(directory), args.models_only)
+            verify(Path(directory), args.models_only, args.summary, args.spec)
     except (OSError, RuntimeError, AssertionError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
     print("\nVerification passed.")

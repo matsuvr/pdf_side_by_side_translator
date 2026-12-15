@@ -773,6 +773,11 @@ impl Reader {
         layout.hit_test(x, y, require_near)
     }
 
+    /// Reports whether the source byte offsets refer to the current PDF layout.
+    pub fn source_has_selection_geometry(&self, source: &Arc<str>) -> bool {
+        Arc::ptr_eq(&self.shared.state.lock().unwrap().current_layout.text, source)
+    }
+
     pub fn selection_rects(&self, start: usize, end: usize) -> Vec<PdfRect> {
         let layout = self.shared.state.lock().unwrap().current_layout.clone();
         layout.selection_rects(start, end)

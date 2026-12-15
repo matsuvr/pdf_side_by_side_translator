@@ -13,6 +13,10 @@ python scripts/verify_quint.py
 
 このコマンドは仕様の型検査、シナリオテスト、固定シードによるシミュレーション、TLCでの全到達状態の検査を行います。続いて生成した操作列をRustのC ABIに渡し、Cargoのワークスペーステストを実行します。形式モデルだけを調べる場合は `--models-only` を付けます。検証範囲と反例の読み方は[形式仕様](../formal/README.md)を参照してください。
 
+`--summary` を付けると、QuintとCargoテストの成功ログを省略します。失敗したコマンドの出力はその場で表示するので、反例やテスト名を得るために再実行する必要はありません。
+
+キャッシュだけを変更した場合は `python scripts/verify_quint.py --summary --spec caches` と、変更したキャッシュ動作のRustテストを実行します。複数の仕様に影響する場合は `--spec caches reader` のように並べます。`--spec` 指定時はワークスペース全体のCargoテストを省きます。`navigation` を選ぶとC ABIでの再生も行い、`decode` を選んで実モデルを設定すると生成上限も照合します。形式仕様だけを変更した場合は `--models-only` を併用できます。
+
 実モデルで生成上限も照合する場合は、下記の `OPT_GGUF_TEST_MODEL` を設定してから一括検証を実行します。入力PDF・OCRの応答を制御するセッションテストはモデルなしでも実行できます。
 
 ## Windows x64

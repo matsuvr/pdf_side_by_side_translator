@@ -283,12 +283,18 @@ impl Viewer {
         let body = self.body_focus.is_focused(window);
         if mods.shift && (paper || body) && matches!(key, "left" | "right" | "home" | "end") {
             if paper {
-                let (a, b) = extend(&self.view.source, self.paper.selection, key);
-                self.paper.selection = Some((a, b));
-                if let Some(rect) = self
-                    .reader
-                    .selection_rects(b.saturating_sub(1), b.saturating_add(1))
-                    .first()
+                let (a, b) = extend(&self.view.source, self.paper_text_range(), key);
+                self.select_paper_text(a, b);
+                if self.reader.source_has_selection_geometry(&self.view.source)
+                    && let Some(rect) = self
+                        .reader
+                        .selection_rects(
+                            self.view.source.floor_char_boundary(b.saturating_sub(1)),
+                            self.view.source.ceil_char_boundary(
+                                b.saturating_add(1).min(self.view.source.len()),
+                            ),
+                        )
+                        .first()
                 {
                     self.paper.reveal(*rect);
                 }
@@ -422,6 +428,10 @@ mod tests {
                 }
                 assert_eq!(handle.read(cx).unwrap().body(), "読み取り専用");
                 assert_eq!(key(cx, "f6"), handle.read(cx).unwrap().paper_focus);
+                key(cx, "shift-right");
+                assert_eq!(handle.read(cx).unwrap().copy_paper_selection(), "R");
+                key(cx, "ctrl-a");
+                assert_eq!(handle.read(cx).unwrap().copy_paper_selection(), "Read only");
                 key(cx, "f10");
                 key(cx, "right");
                 key(cx, "right");

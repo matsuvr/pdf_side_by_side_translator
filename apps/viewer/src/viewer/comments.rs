@@ -55,7 +55,13 @@ impl CommentPanes {
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.focus.iter().any(|f| f.is_focused(window))
+        self.focused_side(window).is_some()
+    }
+
+    fn focused_side(&self, window: &Window) -> Option<CommentSide> {
+        [CommentSide::Original, CommentSide::Translated]
+            .into_iter()
+            .find(|&side| self.focus[side as usize].is_focused(window))
     }
 
     pub(super) fn anchors(&self, view: &View) -> Arc<[PdfRect]> {
@@ -66,12 +72,15 @@ impl CommentPanes {
             .unwrap_or_default()
     }
 
-    pub(super) fn copy(&self, view: &View) -> String {
-        let Some(s) = &self.selected else {
+    pub(super) fn copy(&self, view: &View, window: &Window) -> String {
+        let (Some(s), Some(side)) = (&self.selected, self.focused_side(window)) else {
             return String::new();
         };
-        let text = s.side.label(&view.comments[s.index]);
-        if s.start == s.end {
+        let Some(row) = view.comments.get(s.index) else {
+            return String::new();
+        };
+        let text = side.label(row);
+        if s.side != side || s.start == s.end {
             text
         } else {
             text.get(s.range()).unwrap_or_default()
@@ -79,10 +88,16 @@ impl CommentPanes {
         .to_owned()
     }
 
-    pub(super) fn select_all(&mut self, view: &View) {
-        if let Some(s) = &mut self.selected {
+    pub(super) fn select_all(&mut self, view: &View, window: &Window) {
+        let Some(side) = self.focused_side(window) else {
+            return;
+        };
+        if let Some(s) = &mut self.selected
+            && let Some(row) = view.comments.get(s.index)
+        {
+            s.side = side;
             s.start = 0;
-            s.end = s.side.label(&view.comments[s.index]).len();
+            s.end = side.label(row).len();
         }
     }
 

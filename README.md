@@ -6,7 +6,7 @@ Built with PLaMo
 
 ## 使い方
 
-Windows版の配布形式はZIPとMSIXです。MSIX版はWindows 10 バージョン1809以降またはWindows 11のx64環境で、`offline-pdf-translator-windows-x64.msix` を開いてインストールします。ZIP版はフォルダーごと展開します。[GitHub Releases](https://github.com/matsuvr/pdf_side_by_side_translator/releases)
+Windows版の配布形式はZIPとインストーラーです。MSIXが同梱されたリリースでは、Windows 10 バージョン1809以降またはWindows 11のx64環境で `offline-pdf-translator-windows-x64.msix` を開きます。旧リリースの `-setup.exe` はそのまま実行します。ZIP版はフォルダーごと展開します。[GitHub Releases](https://github.com/matsuvr/pdf_side_by_side_translator/releases)
 
 1. Windowsのインストーラー版はスタートメニューの「Offline PDF Translator」、ZIP版は `offline-pdf-translator.exe`、Macは `Offline PDF Translator.app` を起動します。
 2. 「PDFを開く」で文書を選びます。矢印またはページ番号で移動できます。

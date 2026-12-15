@@ -98,6 +98,7 @@ pub struct Viewer {
     recent: Vec<PathBuf>,
     paper: Paper,
     paper_focus: FocusHandle,
+    paper_text_selection: Option<(usize, usize)>,
     body_focus: FocusHandle,
     body_scroll: ScrollHandle,
     body_layout: TextLayout,
@@ -146,6 +147,7 @@ impl Viewer {
             recent: Vec::new(),
             paper: Paper::new(),
             paper_focus: cx.focus_handle().tab_stop(true),
+            paper_text_selection: None,
             body_focus: cx.focus_handle().tab_stop(true),
             body_scroll: ScrollHandle::new(),
             body_layout: TextLayout::default(),
@@ -264,6 +266,9 @@ impl Viewer {
                 }
                 self.keyboard.reading = None;
                 self.comments.reset();
+            }
+            if new_page || !std::sync::Arc::ptr_eq(&self.view.source, &next.source) {
+                self.paper_text_selection = None;
             }
             if new_page {
                 self.paper.set_page(next.page, next.page_size);
@@ -470,12 +475,9 @@ impl Viewer {
 
     fn copy(&self, window: &Window, cx: &mut App) {
         let string = if self.comments.focused(window) {
-            self.comments.copy(&self.view)
+            self.comments.copy(&self.view, window)
         } else if self.paper_focus.is_focused(window) || self.menu == Some(Menu::Paper) {
-            self.paper
-                .selection
-                .map(|(a, b)| self.reader.selection_text(a, b))
-                .unwrap_or_default()
+            self.copy_paper_selection()
         } else {
             self.selection()
                 .map(|range| self.body()[range].to_owned())
@@ -540,9 +542,9 @@ impl Viewer {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.view.source.to_string()));
             },
             Command::SelectAll => if self.comments.focused(window) {
-                self.comments.select_all(&self.view);
+                self.comments.select_all(&self.view, window);
             } else if self.paper_focus.is_focused(window) {
-                self.paper.selection = Some((0, usize::MAX));
+                self.select_paper_text(0, self.view.source.len());
             } else {
                 self.body_selection = Some((0, self.body().len()));
             },
@@ -1380,10 +1382,43 @@ impl Viewer {
         cx.notify();
     }
 
+    fn paper_text_range(&self) -> Option<(usize, usize)> {
+        self.paper_text_selection.or_else(|| {
+            self.paper
+                .selection
+                .filter(|_| self.reader.source_has_selection_geometry(&self.view.source))
+        })
+    }
+
+    fn select_paper_text(&mut self, anchor: usize, focus: usize) {
+        self.paper.selection = None;
+        self.paper.selecting = false;
+        self.paper_text_selection = Some((anchor, focus));
+    }
+
+    fn copy_paper_selection(&self) -> String {
+        if let Some((a, b)) = self.paper_text_selection {
+            self.view
+                .source
+                .get(a.min(b)..a.max(b))
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            self.paper
+                .selection
+                .map(|(a, b)| self.reader.selection_text(a, b))
+                .unwrap_or_default()
+        }
+    }
+
     fn paper_body(&self, accessible: bool, cx: &mut Context<Self>) -> AnyElement {
         let marks = self
             .paper
             .selection
+            .or_else(|| {
+                self.paper_text_selection
+                    .filter(|_| self.reader.source_has_selection_geometry(&self.view.source))
+            })
             .map(|(a, b)| self.reader.selection_rects(a, b))
             .unwrap_or_default();
         let prev = self.button("previous-page", "‹", Command::Prev, self.view.page > 1, cx);
@@ -1410,12 +1445,12 @@ impl Viewer {
                 with_text(
                     d,
                     source.clone(),
-                    self.paper.selection.or(Some((0, 0))),
+                    self.paper_text_range().or(Some((0, 0))),
                     true,
                     move |a, b, window, cx| {
                         entity.update(cx, |v, cx| {
                             if std::sync::Arc::ptr_eq(&source, &v.view.source) {
-                                v.paper.selection = Some((a, b));
+                                v.select_paper_text(a, b);
                                 v.paper_focus.focus(window, cx);
                                 cx.notify();
                             }
@@ -1438,6 +1473,7 @@ impl Viewer {
                     if v.space {
                         v.paper.pan_start = Some((e.position, v.paper.pan));
                     } else {
+                        v.paper_text_selection = None;
                         v.paper.selection =
                             v.paper_hit(e.position, true).map(|start| (start, start));
                         v.paper.selecting = v.paper.selection.is_some();

@@ -227,25 +227,45 @@ pub(crate) fn with_text(
                 .split_inclusive('\n')
                 .chain((text.is_empty() || text.ends_with('\n')).then_some(""))
             {
-                let id = tree.synthetic_node_id(runs.len());
                 let offsets = run_offsets(line);
-                let mut run = Node::new(Role::TextRun);
-                run.set_value(line);
-                run.set_character_lengths(
-                    offsets
-                        .windows(2)
-                        .map(|w| (w[1] - w[0]) as u8)
-                        .collect::<Vec<_>>(),
-                );
-                run.set_word_starts(
-                    line.unicode_word_indices()
-                        .filter_map(|(byte, _)| {
-                            u8::try_from(offsets.partition_point(|&i| i < byte)).ok()
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                tree.push_child(id, run);
-                runs.push(Run { id, start, offsets });
+                let count = offsets.len() - 1;
+                let mut words = line
+                    .unicode_word_indices()
+                    .map(|(byte, _)| offsets.partition_point(|&i| i < byte))
+                    .peekable();
+                let mut previous = None;
+                for first in (0..count.max(1)).step_by(256) {
+                    let last = (first + 256).min(count);
+                    let base = offsets[first];
+                    let id = tree.synthetic_node_id(runs.len());
+                    let mut run = Node::new(Role::TextRun);
+                    run.set_value(&line[base..offsets[last]]);
+                    let offsets: Vec<_> = offsets[first..=last].iter().map(|i| i - base).collect();
+                    run.set_character_lengths(
+                        offsets
+                            .windows(2)
+                            .map(|w| (w[1] - w[0]) as u8)
+                            .collect::<Vec<_>>(),
+                    );
+                    let mut starts = Vec::new();
+                    while let Some(index) = words.next_if(|&index| index < last) {
+                        starts.push((index - first) as u8);
+                    }
+                    run.set_word_starts(starts);
+                    if let Some(prev) = previous {
+                        run.set_previous_on_line(prev);
+                    }
+                    if last < count {
+                        run.set_next_on_line(tree.synthetic_node_id(runs.len() + 1));
+                    }
+                    tree.push_child(id, run);
+                    previous = Some(id);
+                    runs.push(Run {
+                        id,
+                        start: start + base,
+                        offsets,
+                    });
+                }
                 start += line.len();
             }
             if let Some((anchor, focus)) = selection {
