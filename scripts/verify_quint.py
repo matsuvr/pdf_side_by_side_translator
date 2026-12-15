@@ -47,6 +47,8 @@ def verify(directory, models_only, summary, specs=None):
         temporal = ["--temporal=dispatchReturns"] if spec.stem == "pool" else []
         quint("verify", spec, *tlc, *temporal)
         if spec.stem == "reader":
+            quint("test", spec, "--main=fileDialogs", "--backend=typescript")
+            quint("verify", spec, *tlc, "--main=fileDialogs")
             quint("verify", spec, *tlc, "--main=readerProgress",
                   "--temporal=finishesAfterLastRequest,publishesSuccessfulTranslation")
             quint("verify", spec, *tlc, "--main=readableDocument", "--temporal=showsTranslation")
@@ -68,6 +70,10 @@ def verify(directory, models_only, summary, specs=None):
     if specs is None:
         if run_check([*cargo, "--workspace", "--no-fail-fast"], cwd=ROOT, summary=summary).returncode:
             failures.append("Rust workspace tests failed")
+    elif "reader" in selected and sys.platform in ("win32", "darwin"):
+        if run_check([*cargo, "-p", "pdf-windows-viewer", "file_dialog"],
+                     cwd=ROOT, summary=summary).returncode:
+            failures.append("Native file dialog tests failed")
     if "decode" in selected and os.environ.get("OPT_GGUF_TEST_MODEL"):
         if run_check([*cargo, "-p", "plamo3-translate-rs", "--test", "page_limit",
                       "--", "--ignored"], cwd=ROOT, summary=summary).returncode:

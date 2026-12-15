@@ -19,7 +19,6 @@ pub(crate) struct Palette {
     pub hover: u32,
     pub selection: u32,
     pub selected_text: u32,
-    pub error: u32,
     pub high_contrast: bool,
 }
 
@@ -36,7 +35,6 @@ impl Palette {
         hover: 0xe2edfa,
         selection: 0xafd8ff,
         selected_text: 0x1a1a1a,
-        error: 0x981914,
         high_contrast: false,
     };
 
@@ -92,7 +90,6 @@ impl Palette {
             hover: background,
             selection,
             selected_text,
-            error: ink,
             high_contrast: true,
         }
     }
@@ -325,7 +322,7 @@ mod tests {
         };
         for p in [Palette::LIGHT, Palette::contrast(0, 0xffffff, 0xffff00, 0)] {
             for bg in [p.background, p.surface, p.paper, p.hover] {
-                for fg in [p.ink, p.muted, p.accent, p.error] {
+                for fg in [p.ink, p.muted, p.accent] {
                     check(fg, bg);
                 }
             }

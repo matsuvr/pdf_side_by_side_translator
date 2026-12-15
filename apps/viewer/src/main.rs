@@ -4,12 +4,8 @@
 mod accessibility;
 #[cfg(any(windows, target_os = "macos"))]
 mod file_dialog;
-#[cfg(windows)]
-mod file_picker;
 #[cfg(any(windows, target_os = "macos"))]
 mod input;
-#[cfg(windows)]
-mod open_pdf_dialog;
 #[cfg(any(windows, target_os = "macos"))]
 mod paper;
 #[cfg(any(windows, target_os = "macos"))]
@@ -28,7 +24,10 @@ fn configure_defaults() {
     let defaults = NSUserDefaults::standardUserDefaults();
     let off = NSNumber::numberWithBool(false);
     let flags = NSDictionary::<NSString>::from_slices(
-        &[ns_string!("NSAutoFillHeuristicControllerEnabled"), ns_string!("ApplePersistence")],
+        &[
+            ns_string!("NSAutoFillHeuristicControllerEnabled"),
+            ns_string!("ApplePersistence"),
+        ],
         &[&off, &off],
     );
     unsafe {

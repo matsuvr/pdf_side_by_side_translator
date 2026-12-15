@@ -207,8 +207,6 @@ impl Viewer {
                     Dialog::Info(..) => self.keyboard.info.clone(),
                     Dialog::Password => self.password.focus_handle(cx),
                     Dialog::TextSize => self.font_input.focus_handle(cx),
-                    #[cfg(windows)]
-                    Dialog::FilePicker(_) => return false,
                 };
                 if mods.shift && first.is_focused(window) {
                     self.keyboard.close.focus(window, cx);
@@ -347,16 +345,35 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::core::prelude::v1::test;
+
+    #[gpui::test]
+    fn file_dialog_shortcuts_require_a_native_window(cx: &mut TestAppContext) {
+        let (reader, changes) = Reader::for_viewport(PathBuf::new()).unwrap();
+        cx.update(crate::input::bind);
+        let window = cx.add_window(|w, cx| Viewer::new(reader, changes, None, w, cx));
+        let modifier = if cfg!(windows) { "ctrl" } else { "cmd" };
+        let unavailable = raw_window_handle::HandleError::NotSupported.to_string();
+        for (key, kind) in [("o", FileKind::Pdf), (",", FileKind::Model)] {
+            cx.simulate_keystrokes(window.into(), &format!("{modifier}-{key}"));
+            cx.read(|cx| {
+                let viewer = window.read(cx).unwrap();
+                assert!(matches!(&viewer.dialog, Some(Dialog::Info(title, error))
+                    if *title == kind.title() && error == &unavailable));
+                assert!(!viewer.file_dialog_open);
+                assert!(viewer.path.is_none());
+            });
+            cx.simulate_keystrokes(window.into(), "escape");
+        }
+    }
 
     #[cfg(windows)]
-    #[::core::prelude::v1::test]
+    #[test]
     #[ignore = "requires a Windows graphics session"]
     fn tab_cycles_in_viewer_and_modal_dialogs() {
         use std::rc::Rc;
         let (reader, changes) = Reader::for_viewport(PathBuf::new()).unwrap();
-        let platform = gpui_windows::WindowsPlatform::new(false).unwrap();
-        Application::with_platform(Rc::new(platform))
-            .with_assets(PickerAssets)
+        Application::with_platform(Rc::new(gpui_windows::WindowsPlatform::new(false).unwrap()))
             .run(move |cx| {
                 crate::input::bind(cx);
                 let options = WindowOptions {
@@ -448,18 +465,12 @@ mod tests {
                 assert_eq!(dialog.len(), 3);
                 assert!(dialog.iter().all(|stop| !reading.contains(stop)));
                 key(cx, "escape");
-                key(cx, "ctrl-,");
-                assert!(matches!(
-                    handle.read(cx).unwrap().dialog,
-                    Some(Dialog::FilePicker(_))
-                ));
-                let picker = cycle(cx);
-                assert!(picker.len() > 6 && picker.iter().all(|stop| !reading.contains(stop)));
+                assert!(handle.read(cx).unwrap().dialog.is_none());
                 cx.quit();
             });
     }
 
-    #[::core::prelude::v1::test]
+    #[test]
     fn selection_moves_whole_characters_without_modifying_text() {
         let text = "a\u{301}日";
         let first = extend(text, None, "right");

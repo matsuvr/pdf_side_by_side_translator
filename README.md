@@ -21,8 +21,7 @@ Windows版の配布形式はZIPとインストーラーです。MSIXが同梱さ
 
 | | Windows x64 | macOS 14以降・Apple Silicon |
 | --- | --- | --- |
-| UI | GPUI / Rust | GPUI / Rust |
-| 翻訳 | Rust製CPU推論 | llama.cppのMetal推論 |
+| 翻訳 | CPU | Metal |
 | 同梱モデル | `plamo-3-translate-0.8b-Q4_K_M.gguf` | `plamo-3-translate-0.8b-Q4_K_M.gguf` |
 
 同梱モデルはWindowsでは実行ファイル、Macではアプリバンドルの隣に配置されます。アプリはモデルを読み取り専用で開きます。PDF・原文・訳文・閲覧位置・キャッシュはセッション中だけ使用します。
@@ -38,10 +37,4 @@ Windows版の配布形式はZIPとインストーラーです。MSIXが同梱さ
 'Le musée est fermé le lundi.' | .\plamo-translate.exe --model 'G:\Models\plamo-3-translate-0.8b-Q4_K_M.gguf'
 ```
 
-リポジトリのルートで次のコマンドを実行すると、Cランタイムを静的にリンクした `target\release\plamo-translate.exe` ができます。
-
-```powershell
-cargo rustc --locked --release -p plamo3-translate-rs --bin plamo-translate -- -C target-feature=+crt-static
-```
-
-[ビルドとテスト](docs/development.md) · [Quintによる形式検証](formal/README.md) · [設計](DESIGN.md) · [ライセンス](LICENSE) · [第三者通知](THIRD_PARTY_NOTICES.txt)
+[ライセンス](LICENSE) · [第三者通知](THIRD_PARTY_NOTICES.txt)

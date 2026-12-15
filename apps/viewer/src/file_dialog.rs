@@ -1,3 +1,13 @@
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::open;
+#[cfg(windows)]
+pub(crate) use windows::open;
+
 #[derive(Clone, Copy)]
 pub(crate) enum FileKind {
     Pdf,
@@ -32,5 +42,21 @@ impl FileKind {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) mod macos;
+#[cfg(test)]
+mod tests {
+    use super::FileKind;
+    use std::path::Path;
+
+    #[test]
+    fn accepts_only_the_requested_file_type() {
+        for (kind, valid, other) in [
+            (FileKind::Pdf, "資料.PdF", "model.gguf"),
+            (FileKind::Model, "モデル.GGUF", "book.pdf"),
+        ] {
+            assert!(kind.accepts(Path::new(valid)));
+            assert!(!kind.accepts(Path::new(other)));
+            assert!(!kind.accepts(Path::new("no-extension")));
+            assert!(!kind.accepts(Path::new(&format!("{valid}.txt"))));
+        }
+    }
+}

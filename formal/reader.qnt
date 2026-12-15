@@ -150,6 +150,60 @@ module reader {
     .then(onResult("failed", false)).expect(view.ocrFailed and view.phase == "Error" and view.source == 0)
 }
 
+module fileDialogs {
+  var os: str
+  var requested: str
+  var panel: str
+  var extension: str
+  var result: str
+  var applied: str
+
+  action start(platform: str): bool = all {
+    os' = platform, requested' = "none", panel' = "none", extension' = "none",
+    result' = "idle", applied' = "none",
+  }
+  action init = any { start("windows"), start("macos") }
+  action choose(kind: str, available: bool): bool = all {
+    result != "pending",
+    os' = os, requested' = kind,
+    panel' = if (os == "windows") "IFileOpenDialog" else "NSOpenPanel",
+    extension' = if (kind == "document") "pdf" else "gguf",
+    result' = if (available) "pending" else "error",
+    applied' = "none",
+  }
+  action finish(reply: str): bool = all {
+    result == "pending",
+    os' = os, requested' = requested, panel' = panel, extension' = extension,
+    result' = reply, applied' = if (reply == extension) requested else "none",
+  }
+  action step = any {
+    nondet kind = Set("document", "model").oneOf()
+    nondet available = Bool.oneOf()
+    choose(kind, available),
+    nondet reply = Set("pdf", "gguf", "other", "cancel", "error").oneOf()
+    finish(reply),
+  }
+
+  invariant nativeOnly = result == "idle" or all {
+    (os == "windows" and panel == "IFileOpenDialog") or
+      (os == "macos" and panel == "NSOpenPanel"),
+    (requested == "document" and extension == "pdf") or
+      (requested == "model" and extension == "gguf"),
+  }
+  invariant onlyMatchingSelection = all {
+    (applied == "document") == (requested == "document" and result == "pdf"),
+    (applied == "model") == (requested == "model" and result == "gguf"),
+    applied == "none" or Set("document", "model").contains(applied),
+  }
+  run modelAfterCancelTest = start("windows").then(choose("document", true))
+    .then(finish("cancel")).then(choose("model", true))
+    .expect(panel == "IFileOpenDialog" and extension == "gguf")
+    .then(finish("gguf")).expect(applied == "model")
+  run noFallbackTest = start("windows").then(choose("model", false))
+    .expect(result == "error" and applied == "none" and panel == "IFileOpenDialog")
+    .then(choose("model", true)).then(finish("pdf")).expect(applied == "none")
+}
+
 module readerProgress {
   import reader as r
   var quiet: bool

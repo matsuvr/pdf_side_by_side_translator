@@ -1,5 +1,6 @@
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 
+use super::FileKind;
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::{
@@ -14,11 +15,12 @@ use windows::{
             IFileOpenDialog, SIGDN_FILESYSPATH,
         },
     },
-    core::{HRESULT, w},
+    core::{HRESULT, HSTRING, PCWSTR},
 };
 
 pub(crate) fn open(
     window: &Window,
+    kind: FileKind,
 ) -> Result<async_channel::Receiver<Result<Option<PathBuf>, String>>, String> {
     let window_handle =
         HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
@@ -28,9 +30,9 @@ pub(crate) fn open(
     let hwnd = owner.hwnd.get();
     let (send, receive) = async_channel::bounded(1);
     std::thread::Builder::new()
-        .name("open-pdf-dialog".into())
+        .name("open-file-dialog".into())
         .spawn(move || {
-            let result = select(HWND(hwnd as _)).map_err(|error| error.to_string());
+            let result = select(HWND(hwnd as _), kind).map_err(|error| error.to_string());
             let _ = send.try_send(result);
         })
         .map_err(|error| error.to_string())?;
@@ -52,19 +54,21 @@ impl Drop for Apartment {
     }
 }
 
-fn select(owner: HWND) -> windows::core::Result<Option<PathBuf>> {
+fn select(owner: HWND, kind: FileKind) -> windows::core::Result<Option<PathBuf>> {
     let _apartment = Apartment::new()?;
+    let label = HSTRING::from(kind.label());
+    let pattern = HSTRING::from(format!("*.{}", kind.extension()));
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let options = dialog.GetOptions()?;
         dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT)?;
-        dialog.SetTitle(w!("PDFを開く"))?;
+        dialog.SetTitle(&HSTRING::from(kind.title()))?;
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-            pszName: w!("PDF ファイル (*.pdf)"),
-            pszSpec: w!("*.pdf"),
+            pszName: PCWSTR(label.as_ptr()),
+            pszSpec: PCWSTR(pattern.as_ptr()),
         }])?;
-        dialog.SetDefaultExtension(w!("pdf"))?;
+        dialog.SetDefaultExtension(&HSTRING::from(kind.extension()))?;
         if let Err(error) = dialog.Show(Some(owner)) {
             return if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 Ok(None)
