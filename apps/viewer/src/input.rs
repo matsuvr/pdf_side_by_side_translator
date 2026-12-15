@@ -1,4 +1,5 @@
-use gpui::*;
+use crate::accessibility::{Palette, with_text};
+use gpui::{prelude::*, *};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -21,6 +22,7 @@ actions!(
 );
 
 pub struct TextInput {
+    label: &'static str,
     masked: bool,
     focus_handle: FocusHandle,
     content: SharedString,
@@ -34,8 +36,14 @@ pub struct TextInput {
 }
 
 impl TextInput {
-    pub fn new(placeholder: &str, masked: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        label: &'static str,
+        placeholder: &str,
+        masked: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
+            label,
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.to_owned().into(),
@@ -424,6 +432,7 @@ struct TextElement {
 }
 
 struct PrepaintState {
+    origin: Point<Pixels>,
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -474,9 +483,10 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
+        let colors = Palette::current();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
+            (input.placeholder.clone(), rgb(colors.muted).into())
         } else {
             let text = if input.masked {
                 "•".repeat(content.chars().count()).into()
@@ -494,8 +504,28 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !input.masked)
-        {
+        let runs = if !selected_range.is_empty() {
+            let start = input.display_index(selected_range.start);
+            let end = input.display_index(selected_range.end);
+            vec![
+                TextRun {
+                    len: start,
+                    ..run.clone()
+                },
+                TextRun {
+                    len: end - start,
+                    color: rgb(colors.selected_text).into(),
+                    ..run.clone()
+                },
+                TextRun {
+                    len: display_text.len() - end,
+                    ..run
+                },
+            ]
+            .into_iter()
+            .filter(|run| run.len > 0)
+            .collect()
+        } else if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !input.masked) {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -528,6 +558,8 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(input.display_index(cursor));
+        let mut bounds = bounds;
+        bounds.origin.x -= (cursor_pos + px(2.) - bounds.size.width).max(px(0.));
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -536,7 +568,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(1.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0x1863ad),
+                    rgb(colors.accent),
                 )),
             )
         } else {
@@ -554,12 +586,13 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x458ad965),
+                    rgb(colors.selection),
                 )),
                 None,
             )
         };
         PrepaintState {
+            origin: bounds.origin,
             line: Some(line),
             cursor,
             selection,
@@ -577,6 +610,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
+        let bounds = Bounds::new(prepaint.origin, bounds.size);
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -646,8 +680,50 @@ pub fn bind(cx: &mut App) {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.is_focused(window);
-        div()
+        let colors = Palette::current();
+        let field = cx.entity();
+        let mut element = div()
             .id("reader-input")
+            .role(if self.masked {
+                Role::PasswordInput
+            } else {
+                Role::TextInput
+            })
+            .aria_label(self.label)
+            .aria_placeholder(self.placeholder.clone())
+            .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
+                if let Some(accesskit::ActionData::Value(value)) = data {
+                    field.update(cx, |input, cx| {
+                        input.set(value.replace(['\n', '\r'], " "), cx)
+                    });
+                }
+            });
+        if self.masked {
+            element = element.aria_value("");
+        } else if window.is_a11y_active() {
+            let field = cx.entity();
+            let range = &self.selected_range;
+            let anchor = if self.selection_reversed {
+                range.end
+            } else {
+                range.start
+            };
+            element = with_text(
+                element.aria_value(self.content.clone()),
+                self.content.clone(),
+                Some((anchor, self.cursor_offset())),
+                false,
+                move |a, b, _, cx| {
+                    field.update(cx, |input, cx| {
+                        if input.content.is_char_boundary(a) && input.content.is_char_boundary(b) {
+                            input.move_to(a, cx);
+                            input.select_to(b, cx);
+                        }
+                    });
+                },
+            );
+        }
+        element
             .w_full()
             .h(px(31.))
             .px(px(8.))
@@ -656,8 +732,10 @@ impl Render for TextInput {
             .overflow_hidden()
             .rounded(px(4.))
             .border_1()
-            .border_color(if focus { rgb(0x2269aa) } else { rgb(0xcdcdcd) })
-            .bg(rgb(0xfafafa))
+            .when(focus, |d| d.border_2())
+            .border_color(rgb(if focus { colors.accent } else { colors.border }))
+            .bg(rgb(colors.surface))
+            .text_color(rgb(colors.ink))
             .line_height(px(20.))
             .key_context("ReaderInput")
             .track_focus(&self.focus_handle)

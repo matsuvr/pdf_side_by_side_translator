@@ -98,13 +98,75 @@ impl CommentPanes {
 }
 
 impl Viewer {
+    fn select_comment(
+        &mut self,
+        side: CommentSide,
+        index: usize,
+        layout: TextLayout,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.view.comments.get(index) else {
+            return;
+        };
+        self.comments.selected = Some(Selected {
+            index,
+            side,
+            layout,
+            start: offset,
+            end: offset,
+        });
+        self.comments.focus[side as usize].focus(window, cx);
+        for scroll in &self.comments.scroll {
+            scroll.scroll_to_item(index);
+        }
+        if let Some(&anchor) = row.original.rects.first() {
+            self.paper.reveal(anchor);
+            self.paper.request_frame(window);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn comment_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(last) = self.view.comments.len().checked_sub(1) else {
+            return false;
+        };
+        let side = if self.comments.focus[0].is_focused(window) {
+            CommentSide::Original
+        } else {
+            CommentSide::Translated
+        };
+        let current = self.comments.selected.as_ref().map(|s| s.index);
+        let index = match key {
+            "home" => 0,
+            "end" => last,
+            "up" => current.map_or(last, |i| i.saturating_sub(1)),
+            "down" => current.map_or(0, |i| (i + 1).min(last)),
+            "enter" | "space" => current.unwrap_or(0),
+            _ => return false,
+        };
+        self.select_comment(side, index, TextLayout::default(), 0, window, cx);
+        true
+    }
+
     pub(super) fn comment_pane(&mut self, side: CommentSide, cx: &mut Context<Self>) -> AnyElement {
+        let colors = self.colors;
         let (title, id) = match side {
             CommentSide::Original => ("原文コメント", "original-comments"),
             CommentSide::Translated => ("コメントの訳", "translated-comments"),
         };
         let mut list = div()
             .id(id)
+            .role(Role::ListBox)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_clips_children())
+            .aria_label(title)
+            .focus_ring(colors)
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
@@ -120,15 +182,7 @@ impl Viewer {
                 .as_ref()
                 .map(|s| s.range())
                 .filter(|r| !r.is_empty() && label.get(r.clone()).is_some())
-                .map(|r| {
-                    (
-                        r,
-                        HighlightStyle {
-                            background_color: Some(rgb(0xafd8ff).into()),
-                            ..Default::default()
-                        },
-                    )
-                });
+                .map(|r| (r, colors.highlight()));
             let text = StyledText::new(label.to_owned()).with_highlights(highlight);
             let layout = text.layout().clone();
             if let Some(s) = active_text {
@@ -137,48 +191,60 @@ impl Viewer {
             list = list.child(
                 div()
                     .id((id, index))
+                    .role(Role::ListBoxOption)
+                    .aria_label(format!("{} {} {}", title, index + 1, label))
+                    .aria_selected(selected)
+                    .when(selected, |d| {
+                        d.aria_active_descendant()
+                            .border_l_2()
+                            .border_color(rgb(colors.accent))
+                    })
+                    .on_a11y_action(AccessibleAction::Click, {
+                        let entity = cx.entity();
+                        let layout = layout.clone();
+                        move |_, window, cx| {
+                            entity.update(cx, |v, cx| {
+                                v.select_comment(side, index, layout.clone(), 0, window, cx)
+                            })
+                        }
+                    })
                     .px(px(9.))
                     .py(px(8.))
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors.border))
                     .cursor_pointer()
-                    .bg(rgb(if selected { 0xffedc2 } else { 0xfafafa }))
-                    .hover(|d| d.bg(rgb(if selected { 0xffedc2 } else { 0xf2f2f2 })))
+                    .bg(rgb(if selected {
+                        colors.hover
+                    } else {
+                        colors.surface
+                    }))
+                    .hover(move |d| d.bg(rgb(colors.hover)))
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(format!("#{}", index + 1)),
+                            .text_color(rgb(colors.muted))
+                            .child(format!(
+                                "#{}{}",
+                                index + 1,
+                                if selected { " 選択中" } else { "" }
+                            )),
                     )
                     .child(text)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, e: &MouseDownEvent, window, cx| {
-                            let Some(row) = v
+                            if !v
                                 .view
                                 .comments
                                 .get(index)
-                                .filter(|r| Arc::ptr_eq(&r.original.source, &original))
-                            else {
+                                .is_some_and(|r| Arc::ptr_eq(&r.original.source, &original))
+                            {
                                 return;
-                            };
+                            }
                             let offset =
                                 layout.index_for_position(e.position).unwrap_or_else(|i| i);
-                            v.comments.selected = Some(Selected {
-                                index,
-                                side,
-                                layout: layout.clone(),
-                                start: offset,
-                                end: offset,
-                            });
+                            v.select_comment(side, index, layout.clone(), offset, window, cx);
                             v.comments.dragging = true;
-                            v.comments.focus[side as usize].focus(window, cx);
-                            v.comments.scroll[1 - side as usize].scroll_to_item(index);
-                            if let Some(&anchor) = row.original.rects.first() {
-                                v.paper.reveal(anchor);
-                                v.paper.request_frame(window);
-                            }
-                            cx.notify();
                         }),
                     ),
             );
@@ -189,7 +255,7 @@ impl Viewer {
             .flex_shrink_0()
             .min_w(px(0.))
             .border_l_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors.border))
             .flex()
             .flex_col()
             .text_size(px(self.font_points * 4. / 3.))

@@ -11,13 +11,7 @@ use gpui::{prelude::*, *};
 use crate::{file_dialog::FileKind, input::TextInput};
 use files::{Entry, Place, Target, read_target};
 
-const INK: u32 = 0x1a1a1a;
-const MUTED: u32 = 0x575d66;
-const BORDER: u32 = 0xdce0e5;
-const SURFACE: u32 = 0xf5f7fa;
-const HOVER: u32 = 0xecf3fb;
-const SELECTED: u32 = 0xdcecff;
-const ACCENT: u32 = 0x005fb8;
+use crate::accessibility::{AccessibleControl, Palette, tab};
 const ROW_HEIGHT: f32 = 29.;
 pub(crate) struct PickerAssets;
 
@@ -130,6 +124,8 @@ pub(crate) struct FilePicker {
     address: Entity<TextInput>,
     search: Entity<TextInput>,
     file_name: Entity<TextInput>,
+    colors: Palette,
+    close_focus: FocusHandle,
     list_focus: FocusHandle,
     open_focus: FocusHandle,
     cancel_focus: FocusHandle,
@@ -146,8 +142,9 @@ impl FilePicker {
             .find(|place| place.icon == "home")
             .map(|place| place.path.clone())
             .unwrap_or_default();
-        let search = cx.new(|cx| TextInput::new("このフォルダーを検索", false, cx));
-        let file_name = cx.new(|cx| TextInput::new("", false, cx));
+        let search =
+            cx.new(|cx| TextInput::new("このフォルダーを検索", "このフォルダーを検索", false, cx));
+        let file_name = cx.new(|cx| TextInput::new("ファイル名", "", false, cx));
         cx.observe(&search, |picker, input, cx| {
             let query = input.read(cx).value().trim().to_lowercase();
             if picker.query != query {
@@ -176,12 +173,14 @@ impl FilePicker {
             query: String::new(),
             error: None,
             load: None,
-            address: cx.new(|cx| TextInput::new("フォルダーのパス", false, cx)),
+            address: cx.new(|cx| TextInput::new("フォルダーのパス", "フォルダーのパス", false, cx)),
             search,
             file_name,
-            list_focus: cx.focus_handle(),
-            open_focus: cx.focus_handle(),
-            cancel_focus: cx.focus_handle(),
+            colors: Palette::current(),
+            close_focus: cx.focus_handle().tab_stop(true),
+            list_focus: cx.focus_handle().tab_stop(true),
+            open_focus: cx.focus_handle().tab_stop(true),
+            cancel_focus: cx.focus_handle().tab_stop(true),
             list_scroll: UniformListScrollHandle::new(),
         };
         picker.load(start, Navigation::Initial, false, window, cx);
@@ -393,9 +392,6 @@ impl FilePicker {
                 self.list_focus.focus(window, cx);
             }
             "escape" => cx.emit(PickerEvent::Cancel),
-            "enter" | "return" if self.cancel_focus.is_focused(window) => {
-                cx.emit(PickerEvent::Cancel)
-            }
             "enter" | "return" if self.address.read(cx).is_focused(window) => {
                 let text = self.address.read(cx).value().trim().trim_matches('"');
                 let path = if text.is_empty() {
@@ -409,9 +405,12 @@ impl FilePicker {
                 self.list_focus.focus(window, cx);
                 self.select_row(0, cx);
             }
-            "enter" | "return" => self.open_selection(window, cx),
-            "space" if self.open_focus.is_focused(window) => self.open_selection(window, cx),
-            "space" if self.cancel_focus.is_focused(window) => cx.emit(PickerEvent::Cancel),
+            "enter" | "return"
+                if self.list_focus.is_focused(window)
+                    || self.file_name.read(cx).is_focused(window) =>
+            {
+                self.open_selection(window, cx)
+            }
             "l" if mods.secondary(cx) => self.edit_address(window, cx),
             "e" | "f" if mods.secondary(cx) => self.search.focus_handle(cx).focus(window, cx),
             "left" if mods.alt => self.go(Navigation::Back, window, cx),
@@ -443,27 +442,12 @@ impl FilePicker {
     }
 
     fn tab(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let order = [
-            self.address.focus_handle(cx),
-            self.search.focus_handle(cx),
-            self.list_focus.clone(),
-            self.file_name.focus_handle(cx),
-            self.open_focus.clone(),
-            self.cancel_focus.clone(),
-        ];
-        let current = order
-            .iter()
-            .position(|focus| focus.is_focused(window))
-            .unwrap_or(0);
-        let step = if reverse { order.len() - 1 } else { 1 };
-        let mut next = (current + step) % order.len();
-        if next == 4 && !self.open_enabled(cx) {
-            next = (next + step) % order.len();
-        }
-        if next == 0 {
-            self.edit_address(window, cx);
+        if reverse && self.close_focus.is_focused(window) {
+            self.cancel_focus.focus(window, cx);
+        } else if !reverse && self.cancel_focus.is_focused(window) {
+            self.close_focus.focus(window, cx);
         } else {
-            order[next].focus(window, cx);
+            tab(window, cx, reverse);
         }
     }
 
@@ -475,8 +459,16 @@ impl FilePicker {
                 .child(self.address.clone())
                 .into_any_element();
         }
+        let colors = self.colors;
         let mut crumbs = div()
             .id("picker-breadcrumb")
+            .role(Role::Button)
+            .aria_label(format!(
+                "フォルダーのパスを入力 {}",
+                self.directory.display()
+            ))
+            .aria_keyshortcuts("Ctrl+L")
+            .keyboard_button(colors, true)
             .flex_1()
             .min_w(px(0.))
             .h(px(31.))
@@ -487,11 +479,11 @@ impl FilePicker {
             .overflow_hidden()
             .rounded(px(5.))
             .border_1()
-            .border_color(rgb(BORDER))
-            .bg(white())
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.surface))
             .cursor_text()
             .on_click(cx.listener(|picker, _, window, cx| picker.edit_address(window, cx)))
-            .child(Self::crumb(files::COMPUTER, PathBuf::new(), true, cx));
+            .child(self.crumb(files::COMPUTER, PathBuf::new(), true, cx));
         let ancestors: Vec<_> = self
             .directory
             .ancestors()
@@ -504,24 +496,29 @@ impl FilePicker {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.to_string_lossy().trim_end_matches('\\').to_owned());
             crumbs = crumbs
-                .child(Self::icon("chevron-right", 12., MUTED))
-                .child(Self::crumb(name, path.to_owned(), false, cx));
+                .child(Self::icon("chevron-right", 12., colors.muted))
+                .child(self.crumb(name, path.to_owned(), false, cx));
         }
         crumbs
             .child(div().flex_1())
-            .child(Self::icon("rename", 14., MUTED))
+            .child(Self::icon("rename", 14., colors.muted))
             .into_any_element()
     }
 
     fn crumb(
+        &self,
         name: impl Into<SharedString>,
         path: PathBuf,
         pc: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let name = name.into();
+        let colors = self.colors;
         let mut crumb = div()
             .id(SharedString::from(format!("crumb-{}", path.display())))
+            .role(Role::Button)
+            .aria_label(name.clone())
+            .keyboard_button(colors, true)
             .h(px(25.))
             .px(px(5.))
             .flex()
@@ -530,13 +527,13 @@ impl FilePicker {
             .max_w(relative(0.27))
             .rounded(px(3.))
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(HOVER)))
+            .hover(move |style| style.bg(rgb(colors.hover)))
             .on_click(cx.listener(move |picker, _, window, cx| {
                 cx.stop_propagation();
                 picker.load(path.clone(), Navigation::Visit, false, window, cx);
             }));
         if pc {
-            crumb = crumb.child(Self::icon("computer", 15., ACCENT));
+            crumb = crumb.child(Self::icon("computer", 15., colors.accent));
         }
         crumb.child(div().truncate().child(name))
     }
@@ -550,13 +547,16 @@ impl FilePicker {
     }
 
     fn icon_button(
+        &self,
         name: &'static str,
         label: &'static str,
         enabled: bool,
         click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
+        let colors = self.colors;
         div()
             .id(name)
+            .keyboard_button(colors, enabled)
             .role(Role::Button)
             .aria_label(label)
             .w(px(29.))
@@ -569,14 +569,19 @@ impl FilePicker {
             .when(enabled, |button| {
                 button
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(HOVER)))
+                    .hover(move |style| style.bg(rgb(colors.hover)))
                     .on_click(click)
             })
             .tooltip(move |_, cx| cx.new(|_| PickerTooltip(label)).into())
-            .child(Self::icon(name, 17., if enabled { INK } else { 0x9aa1aa }))
+            .child(Self::icon(
+                name,
+                17.,
+                if enabled { colors.ink } else { colors.muted },
+            ))
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.colors;
         div()
             .id("picker-places")
             .w(relative(0.22))
@@ -586,47 +591,66 @@ impl FilePicker {
             .overflow_y_scroll()
             .p(px(6.))
             .border_r_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE))
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.background))
             .children(self.places.iter().map(|place| {
                 let path = place.path.clone();
                 div()
                     .id(place.icon)
                     .role(Role::Button)
                     .aria_label(place.label)
+                    .keyboard_button(colors, true)
+                    .aria_description(if place.path == self.directory {
+                        "現在のフォルダー"
+                    } else {
+                        ""
+                    })
                     .h(px(31.))
                     .px(px(7.))
                     .flex()
                     .items_center()
                     .gap(px(7.))
                     .rounded(px(4.))
-                    .when(place.path == self.directory, |row| row.bg(rgb(SELECTED)))
-                    .hover(|row| row.bg(rgb(HOVER)))
+                    .when(place.path == self.directory, |row| {
+                        row.bg(rgb(colors.hover))
+                            .underline()
+                            .font_weight(FontWeight::BOLD)
+                    })
+                    .hover(move |row| row.bg(rgb(colors.hover)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |picker, _, window, cx| {
                         picker.load(path.clone(), Navigation::Visit, false, window, cx);
                     }))
-                    .child(Self::icon(place.icon, 17., ACCENT))
+                    .child(Self::icon(place.icon, 17., colors.accent))
                     .child(div().truncate().child(place.label))
             }))
     }
 
     fn table(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.colors;
         let header = div()
             .h(px(28.))
             .flex_shrink_0()
             .flex()
             .border_b_1()
-            .border_color(rgb(BORDER))
-            .text_color(rgb(MUTED))
+            .border_color(rgb(colors.border))
+            .text_color(rgb(colors.muted))
             .children(Column::ALL.into_iter().enumerate().map(|(index, column)| {
                 Column::cell(column)
                     .id(("picker-column", index))
-                    .role(Role::ColumnHeader)
-                    .aria_label(column.label())
+                    .role(Role::Button)
+                    .aria_label(format!("{}で並べ替え", column.label()))
+                    .keyboard_button(colors, true)
+                    .aria_description(if self.sort != column {
+                        "並べ替え"
+                    } else if self.descending {
+                        "降順"
+                    } else {
+                        "昇順"
+                    })
                     .gap(px(4.))
                     .cursor_pointer()
-                    .hover(|cell| cell.bg(rgb(HOVER)))
+                    .hover(move |cell| cell.bg(rgb(colors.hover)))
                     .on_click(cx.listener(move |picker, _, _, cx| {
                         picker.descending = picker.sort == column && !picker.descending;
                         picker.sort = column;
@@ -650,9 +674,11 @@ impl FilePicker {
                 "検索条件に一致する項目はありません。"
             };
             div()
+                .id("files-status")
+                .live_status(label)
                 .pt(px(22.))
                 .px(px(8.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(colors.muted))
                 .text_center()
                 .child(label)
                 .into_any_element()
@@ -660,10 +686,10 @@ impl FilePicker {
             uniform_list(
                 "picker-files",
                 self.visible.len(),
-                cx.processor(|picker, range: Range<usize>, _, cx| {
+                cx.processor(|picker, range: Range<usize>, window, cx| {
                     range
                         .filter_map(|row| picker.visible.get(row).copied())
-                        .map(|index| picker.row(index, cx))
+                        .map(|index| picker.row(index, window.scale_factor(), cx))
                         .collect()
                 }),
             )
@@ -673,38 +699,82 @@ impl FilePicker {
         };
         div()
             .id("picker-table")
-            .role(Role::List)
+            .role(Role::Group)
             .aria_label("ファイルとフォルダー")
-            .track_focus(&self.list_focus)
             .flex_1()
             .min_w(px(0.))
             .flex()
             .flex_col()
             .child(header)
-            .child(div().flex_1().min_h(px(0.)).child(body))
+            .child(
+                div()
+                    .id("picker-list")
+                    .role(Role::ListBox)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_clips_children())
+                    .aria_label(format!("ファイルとフォルダー {} 件", self.visible.len()))
+                    .track_focus(&self.list_focus)
+                    .focus_ring(colors)
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(body),
+            )
     }
 
-    fn row(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn row(&self, index: usize, scale: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = self.colors;
         let entry = &self.entries[index];
         let drive = self.directory.as_os_str().is_empty();
         let (icon, color, label) = if drive {
-            ("drive", ACCENT, "ドライブ")
+            ("drive", colors.accent, "ドライブ")
         } else if entry.folder {
-            ("folder", 0xb47812, "フォルダー")
+            ("folder", colors.accent, "フォルダー")
         } else {
-            ("file", ACCENT, self.kind.label())
+            ("file", colors.accent, self.kind.label())
         };
         div()
             .id(index)
-            .role(Role::ListItem)
+            .role(Role::ListBoxOption)
+            .aria_description(format!(
+                "{label} {} {}",
+                entry.modified_label(),
+                entry.size_label()
+            ))
             .aria_label(entry.name.clone())
             .aria_selected(self.selected == Some(index))
+            .a11y_synthetic_children({
+                let viewport = self.list_scroll.0.borrow().base_handle.clone();
+                move |tree| {
+                    let bounds = viewport.bounds();
+                    let physical = |v: Pixels| f64::from(f32::from(v) * scale);
+                    let clip = accesskit::Rect {
+                        x0: physical(bounds.left()),
+                        y0: physical(bounds.top()),
+                        x1: physical(bounds.right()),
+                        y1: physical(bounds.bottom()),
+                    };
+                    let node = tree.parent_node();
+                    if let Some(rect) = node.bounds() {
+                        let visible = rect.intersect(clip);
+                        if visible.is_empty() {
+                            node.set_hidden();
+                        } else {
+                            node.set_bounds(visible);
+                        }
+                    }
+                }
+            })
             .w_full()
             .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
-            .when(self.selected == Some(index), |row| row.bg(rgb(SELECTED)))
-            .hover(|row| row.bg(rgb(HOVER)))
+            .when(self.selected == Some(index), |row| {
+                row.aria_active_descendant()
+                    .bg(rgb(colors.hover))
+                    .border_l_2()
+                    .border_color(rgb(colors.accent))
+                    .font_weight(FontWeight::BOLD)
+            })
+            .hover(move |row| row.bg(rgb(colors.hover)))
             .cursor_pointer()
             .on_click(cx.listener(move |picker, event: &ClickEvent, window, cx| {
                 picker.list_focus.focus(window, cx);
@@ -722,19 +792,19 @@ impl FilePicker {
             .child(
                 Column::Modified
                     .cell()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(div().truncate().child(entry.modified_label())),
             )
             .child(
                 Column::Kind
                     .cell()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(div().truncate().child(label)),
             )
             .child(
                 Column::Size
                     .cell()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .child(div().truncate().child(entry.size_label())),
             )
     }
@@ -744,12 +814,13 @@ struct PickerTooltip(&'static str);
 
 impl Render for PickerTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let colors = Palette::current();
         div()
             .px(px(8.))
             .py(px(4.))
             .rounded(px(4.))
-            .bg(rgb(INK))
-            .text_color(white())
+            .bg(rgb(colors.accent))
+            .text_color(rgb(colors.on_accent))
             .text_size(px(12.))
             .child(self.0)
     }
@@ -757,12 +828,13 @@ impl Render for PickerTooltip {
 
 impl Render for FilePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.colors = Palette::current();
+        let colors = self.colors;
         let can_open = self.open_enabled(cx);
         let open = div()
             .id("picker-open")
             .role(Role::Button)
             .aria_label("開く")
-            .track_focus(&self.open_focus)
             .flex_shrink_0()
             .h(px(31.))
             .px(px(16.))
@@ -770,23 +842,22 @@ impl Render for FilePicker {
             .items_center()
             .rounded(px(5.))
             .border_1()
-            .border_color(rgb(if self.open_focus.is_focused(window) {
-                INK
-            } else {
-                BORDER
-            }))
+            .border_color(rgb(colors.border))
+            .when(can_open, |d| d.track_focus(&self.open_focus))
+            .keyboard_button(colors, can_open)
             .when_else(
                 can_open,
                 |d| {
-                    d.bg(rgb(ACCENT))
-                        .text_color(white())
+                    d.bg(rgb(colors.surface))
+                        .text_color(rgb(colors.accent))
+                        .font_weight(FontWeight::BOLD)
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(0x0e6bc4)))
+                        .hover(|d| d.underline())
                         .on_click(
                             cx.listener(|picker, _, window, cx| picker.open_selection(window, cx)),
                         )
                 },
-                |d| d.bg(rgb(0xe9ecf1)).text_color(rgb(MUTED)),
+                |d| d.bg(rgb(colors.background)).text_color(rgb(colors.muted)),
             )
             .child("開く");
         let cancel = div()
@@ -801,14 +872,11 @@ impl Render for FilePicker {
             .items_center()
             .rounded(px(5.))
             .border_1()
-            .border_color(rgb(if self.cancel_focus.is_focused(window) {
-                ACCENT
-            } else {
-                BORDER
-            }))
-            .bg(white())
+            .border_color(rgb(colors.border))
+            .focus_ring(colors)
+            .bg(rgb(colors.surface))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(HOVER)))
+            .hover(move |d| d.bg(rgb(colors.hover)))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Cancel)))
             .child("キャンセル");
         let title = div()
@@ -823,19 +891,22 @@ impl Render for FilePicker {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .child(Self::icon("file", 18., ACCENT))
+                    .child(Self::icon("file", 18., colors.accent))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.kind.title()),
                     ),
             )
-            .child(Self::icon_button(
-                "close",
-                "閉じる",
-                true,
-                cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Cancel)),
-            ));
+            .child(
+                self.icon_button(
+                    "close",
+                    "閉じる",
+                    true,
+                    cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Cancel)),
+                )
+                .track_focus(&self.close_focus),
+            );
         let navigation = div()
             .flex_shrink_0()
             .flex()
@@ -843,26 +914,26 @@ impl Render for FilePicker {
             .gap(px(4.))
             .px(px(12.))
             .pb(px(9.))
-            .child(Self::icon_button(
+            .child(self.icon_button(
                 "back",
                 "戻る",
                 !self.back.is_empty(),
                 cx.listener(|picker, _, window, cx| picker.go(Navigation::Back, window, cx)),
             ))
-            .child(Self::icon_button(
+            .child(self.icon_button(
                 "forward",
                 "進む",
                 !self.forward.is_empty(),
                 cx.listener(|picker, _, window, cx| picker.go(Navigation::Forward, window, cx)),
             ))
-            .child(Self::icon_button(
+            .child(self.icon_button(
                 "up",
                 "上のフォルダー",
                 !self.directory.as_os_str().is_empty(),
                 cx.listener(|picker, _, window, cx| picker.go_up(window, cx)),
             ))
             .child(self.address_bar(window, cx))
-            .child(Self::icon_button(
+            .child(self.icon_button(
                 "refresh",
                 "最新の情報に更新",
                 true,
@@ -877,7 +948,7 @@ impl Render for FilePicker {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(Self::icon("search", 16., MUTED))
+                    .child(Self::icon("search", 16., colors.muted))
                     .child(self.search.clone()),
             );
         let footer = div()
@@ -889,7 +960,10 @@ impl Render for FilePicker {
             .children(self.error.as_ref().map(|error| {
                 div()
                     .px(px(4.))
-                    .text_color(rgb(0xa12622))
+                    .id("picker-error")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .text_color(rgb(colors.error))
                     .truncate()
                     .child(error.clone())
             }))
@@ -909,9 +983,9 @@ impl Render for FilePicker {
                             .items_center()
                             .rounded(px(5.))
                             .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(white())
-                            .text_color(rgb(MUTED))
+                            .border_color(rgb(colors.border))
+                            .bg(rgb(colors.surface))
+                            .text_color(rgb(colors.muted))
                             .child(self.kind.label()),
                     )
                     .child(open)
@@ -920,6 +994,7 @@ impl Render for FilePicker {
         div()
             .id("picker-dialog")
             .role(Role::Dialog)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             .aria_label(self.kind.title())
             .w(px(960.))
             .max_w(relative(0.95))
@@ -930,10 +1005,10 @@ impl Render for FilePicker {
             .overflow_hidden()
             .rounded(px(10.))
             .border_1()
-            .border_color(rgb(0xc7cdd6))
+            .border_color(rgb(colors.border))
             .shadow_lg()
-            .bg(rgb(SURFACE))
-            .text_color(rgb(INK))
+            .bg(rgb(colors.background))
+            .text_color(rgb(colors.ink))
             .text_size(px(13.))
             .on_key_down(cx.listener(Self::key))
             .child(title)
@@ -944,8 +1019,8 @@ impl Render for FilePicker {
                     .min_h(px(0.))
                     .flex()
                     .border_y_1()
-                    .border_color(rgb(BORDER))
-                    .bg(white())
+                    .border_color(rgb(colors.border))
+                    .bg(rgb(colors.surface))
                     .child(self.sidebar(cx))
                     .child(self.table(cx)),
             )

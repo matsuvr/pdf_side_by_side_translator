@@ -226,6 +226,7 @@ impl Paper {
         &self,
         selection: Vec<PdfRect>,
         comment: Arc<[PdfRect]>,
+        high_contrast: bool,
     ) -> impl IntoElement + use<> {
         let saved_bounds = self.bounds.clone();
         let frames = self.frames.clone();
@@ -278,14 +279,31 @@ impl Paper {
                     let _ = painted;
                 }
                 for &mark in search.iter() {
-                    window.paint_quad(fill(position.rect(mark), rgba(0xffcb456b)));
+                    let rect = position.rect(mark);
+                    if !high_contrast {
+                        window.paint_quad(fill(rect, rgba(0xffcb456b)));
+                    }
+                    window.paint_quad(outline(rect.dilate(px(2.)), black(), BorderStyle::Dashed));
                 }
                 for mark in selection {
-                    window.paint_quad(fill(position.rect(mark), rgba(0x4099f765)));
+                    let rect = position.rect(mark);
+                    if !high_contrast {
+                        window.paint_quad(fill(rect, rgba(0x4099f765)));
+                    }
+                    let underline = Bounds::new(
+                        point(rect.left(), rect.bottom()),
+                        size(rect.size.width, px(2.)),
+                    );
+                    window.paint_quad(fill(underline, black()));
                 }
                 for &mark in comment.iter() {
                     let rect = position.rect(mark);
-                    if mark.width == 0. && mark.height == 0. {
+                    if high_contrast {
+                        window.paint_quad(
+                            outline(rect.dilate(px(4.)), black(), BorderStyle::Solid)
+                                .border_widths(px(2.)),
+                        );
+                    } else if mark.width == 0. && mark.height == 0. {
                         let halo = rect.dilate(px(12.));
                         window.paint_drop_shadows(
                             halo,
