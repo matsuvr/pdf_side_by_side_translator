@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/reader", "crates/plamo", "apps/viewer"]
-exclude = ["experiments/metal-gguf-prefill"]
 default-members = ["crates/reader"]
 resolver = "3"
 

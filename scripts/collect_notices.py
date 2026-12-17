@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
-from build import MAC, ROOT
+from common import MAC, ROOT
 
 def license_files(directory):
     names = ("license", "licence", "copying", "notice", "thirdpartynotices", "copyright")

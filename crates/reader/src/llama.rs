@@ -49,9 +49,9 @@ impl Drop for Translator {
 impl Translator {
     pub fn open(path: &Path) -> Result<Self, String> {
         profiling::scope!("Load GGUF");
-        let file = File::open(path).map_err(|e| format!(
-            "モデルを開けません。アプリと同じフォルダーに {MODEL} を置くか、「モデル設定」から選択してください。{e}"
-        ))?;
+        let file = File::open(path).map_err(|e| {
+            format!("モデルを開けません。「モデル設定」から {MODEL} を選択してください。{e}")
+        })?;
         let mismatch = "PFN公式のPLaMo 0.8B Q4_K_M GGUFと一致しません。";
         if file.metadata().map_err(|e| e.to_string())?.len() != MODEL_SIZE as u64 {
             return Err(mismatch.into());

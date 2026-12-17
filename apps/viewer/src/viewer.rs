@@ -70,6 +70,7 @@ enum Command {
     OcrLanguage(String),
     Help,
     Diagnostics,
+    Privacy,
     Licenses,
     ModelLicense,
     About,
@@ -471,7 +472,7 @@ impl Viewer {
         pdf_reader::app_directory()
             .ok()
             .and_then(|path| std::fs::read_to_string(path.join(filename)).ok())
-            .unwrap_or_else(|| format!("配布ZIPにある {filename} を参照してください。"))
+            .unwrap_or_else(|| format!("同梱の {filename} を読み込めませんでした。"))
     }
 
     fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -570,6 +571,7 @@ impl Viewer {
             Command::Help => self.open_info(window, cx, "操作方法",
                 format!("PDFを開くか、画面へドロップしてください。左に原文、右に現在ページの日本語訳を表示します。\n\n原文と訳文を選択してコピーできます。{SHORTCUT}FでPDF内を検索します。原文の上で{SHORTCUT}ホイールを使うと倍率を調整できます。\n\nTab／Shift+Tab で移動、Enter／Space で実行、Esc で閉じます。F10 でメニューへ移動し、矢印で項目を選べます。\nF6 で原文と訳文を切り替えます。上下キーでスクロール、原文の左右キーでページ移動、Alt+左右キーで横スクロール、Shift+左右キーで範囲を選択します。左右の境界では左右キーで幅を変更できます。")),
             Command::Diagnostics => self.open_info(window, cx, "診断情報", self.reader.diagnostics(if cfg!(windows) { "Windows / GPUI" } else { "macOS arm64 / GPUI" })),
+            Command::Privacy => self.open_info(window, cx, "プライバシーポリシー", include_str!("../../../docs/privacy.txt")),
             Command::Licenses => self.open_info(window, cx, "ライセンス", Self::read_notice("THIRD_PARTY_NOTICES.txt")),
             Command::ModelLicense => self.open_info(window, cx, "PLaMoコミュニティライセンス契約", Self::read_notice("PLaMo-Community-ja.txt")),
             Command::About => self.open_info(window, cx, "このアプリについて",
@@ -952,6 +954,7 @@ impl Viewer {
             Menu::Help => {
                 add("操作方法", "", Command::Help, true);
                 add("診断情報をコピー…", "", Command::Diagnostics, true);
+                add("プライバシーポリシー…", "", Command::Privacy, true);
                 add("ライセンス…", "", Command::Licenses, true);
                 add("このアプリについて", "", Command::About, true);
             }

@@ -4,45 +4,28 @@ use std::{fs::File, io::Read};
 
 pub const MODEL: &str = "plamo-3-translate-0.8b-Q4_K_M.gguf";
 
-#[cfg(target_os = "macos")]
-fn original_bundle_path(bundle: &Path) -> Option<PathBuf> {
-    use core_foundation::{
-        base::TCFType,
-        error::CFErrorRef,
-        url::{CFURL, CFURLRef},
-    };
-
-    type OriginalPath = unsafe extern "C" fn(CFURLRef, *mut CFErrorRef) -> CFURLRef;
-    let url = CFURL::from_path(bundle, true)?;
-    unsafe {
-        let security =
-            libloading::Library::new("/System/Library/Frameworks/Security.framework/Security")
-                .ok()?;
-        let original = security
-            .get::<OriginalPath>(b"SecTranslocateCreateOriginalPathForURL\0")
-            .ok()?;
-        let result = original(url.as_concrete_TypeRef(), std::ptr::null_mut());
-        if result.is_null() {
-            return None;
-        }
-        CFURL::wrap_under_create_rule(result).to_path()
-    }
-}
-
 pub fn app_directory() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    resource_directory(&exe)
+}
+
+fn resource_directory(exe: &Path) -> Result<PathBuf, String> {
     let directory = exe.parent().ok_or("アプリの場所を確認できません。")?;
     #[cfg(target_os = "macos")]
-    if let Some(bundle) = directory
-        .ancestors()
-        .find(|p| p.extension().is_some_and(|ext| ext == "app"))
-    {
-        let original = original_bundle_path(bundle);
-        if let Some(parent) = original.as_deref().unwrap_or(bundle).parent() {
-            return Ok(parent.to_path_buf());
-        }
+    if directory.ends_with("Contents/MacOS") {
+        return Ok(directory.with_file_name("Resources"));
     }
     Ok(directory.to_path_buf())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn store_resources_are_inside_the_running_bundle() {
+    let exe = Path::new("/Applications/翻訳 Viewer.app/Contents/MacOS/viewer");
+    assert_eq!(
+        resource_directory(exe).unwrap(),
+        Path::new("/Applications/翻訳 Viewer.app/Contents/Resources")
+    );
 }
 
 pub fn bundled_model() -> Result<PathBuf, String> {
@@ -64,8 +47,9 @@ pub struct ModelInfo {
 #[cfg(not(target_os = "macos"))]
 fn open_gguf(path: &Path) -> Result<(plamo3_translate_rs::Engine, ModelInfo), String> {
     profiling::scope!("Load GGUF");
-    let file = File::open(path)
-        .map_err(|_| format!("モデルファイルを開けません。アプリと同じフォルダーに {MODEL} を置くか、「モデル設定」から選択してください。"))?;
+    let file = File::open(path).map_err(|_| {
+        format!("モデルファイルを開けません。「モデル設定」から {MODEL} を選択してください。")
+    })?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     const MAX_GGUF: u64 = 4 * 1024 * 1024 * 1024;
     if len == 0 || len > MAX_GGUF {

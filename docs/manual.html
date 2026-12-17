@@ -17,7 +17,7 @@
       <nav aria-label="サイトナビゲーション">
         <a href="./#features">主な特長</a>
         <a href="manual.html" aria-current="page">ユーザーガイド</a>
-        <a class="button" href="./#download">ダウンロード</a>
+        <a class="button" href="./#download">配布情報</a>
       </nav>
     </div>
   </header>
@@ -139,7 +139,7 @@
               <tbody>
                 <tr>
                   <th scope="row">対応OS</th>
-                  <td>Windows 10 / 11（64ビット / x64）</td>
+                  <td>Windows 10 バージョン1809以降 / 11（x64）</td>
                   <td>macOS 14以降（Apple Silicon）</td>
                 </tr>
                 <tr>
@@ -215,86 +215,23 @@
           <p class="chapter-lead">本章では、配布パッケージの入手からインストール、起動、およびアンインストールまでの手順を説明します。</p>
 
           <h3 id="packages">2.1. 配布パッケージの種類</h3>
-          <p>お使いの環境に合わせて、<a href="./#download">トップページのダウンロード欄</a>または<a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases/latest">GitHubの最新リリースページ</a>からパッケージを入手してください。</p>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">対象環境</th>
-                  <th scope="col">形式</th>
-                  <th scope="col">ファイル名</th>
-                  <th scope="col">起動ファイル</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row" rowspan="2">Windows 10 / 11（x64）</th>
-                  <td>インストーラー版</td>
-                  <td><code>offline-pdf-translator-windows-x64.msix</code> または <code>offline-pdf-translator-windows-x64-setup.exe</code></td>
-                  <td>スタートメニューの「Offline PDF Translator」</td>
-                </tr>
-                <tr>
-                  <td>ポータブル版（ZIP）</td>
-                  <td><code>offline-pdf-translator-windows-x64-release.zip</code></td>
-                  <td><code>offline-pdf-translator.exe</code></td>
-                </tr>
-                <tr>
-                  <th scope="row">macOS 14以降（Apple Silicon）</th>
-                  <td>アプリケーションバンドル（ZIP）</td>
-                  <td><code>offline-pdf-translator-macos-arm64-release.zip</code></td>
-                  <td><code>Offline PDF Translator.app</code></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div class="callout callout-tip">
-            <div class="callout-title">補足</div>
-            <p>ネットワークに接続できない環境で利用する場合は、あらかじめ本アプリケーションと閲覧対象のPDFファイルをパソコンに保存しておいてください。</p>
-          </div>
+          <p>Windows版は署名済みのMSIX、Mac版はMac App Storeで配布します。Mac版は現在、無料公開の準備中です。どちらも翻訳モデルとOCRを同梱しています。オフラインで読む場合は、先にアプリのインストールを済ませ、PDFを端末上に用意してください。</p>
 
           <h3 id="setup-windows">2.2. Windowsへの導入と起動</h3>
-
-          <h4>インストーラー版を使用する場合</h4>
           <ol class="steps">
-            <li>リリースに含まれるインストーラーを開きます。<code>.msix</code> は Windows 10 バージョン1809以降のアプリ インストーラーで開きます。旧リリースの <code>-setup.exe</code> はそのまま実行します。</li>
+            <li>Windows 10 バージョン1809以降またはWindows 11のアプリ インストーラーで <code>offline-pdf-translator-windows-x64.msix</code> を開きます。</li>
             <li>画面の指示に従ってインストールを完了します。</li>
-            <li>Windowsのスタートメニューから「Offline PDF Translator」を選択して起動します。</li>
+            <li>スタートメニューの「Offline PDF Translator」を開きます。</li>
           </ol>
-
           <p>旧EXEインストーラー版から移行する場合は、Windowsの設定から旧版をアンインストールしてからMSIX版をインストールします。</p>
 
-          <h4>ポータブル版（ZIP）を使用する場合</h4>
-          <ol class="steps">
-            <li>ダウンロードした <code>offline-pdf-translator-windows-x64-release.zip</code> の内容を、任意のフォルダーへすべて展開します。</li>
-            <li>展開先フォルダー内の <code>offline-pdf-translator.exe</code> を実行します。</li>
-          </ol>
-
-          <div class="callout callout-important">
-            <div class="callout-title">重要</div>
-            <p>ポータブル版は必ずZIPファイル内の構成を保ったまま展開してください。<code>offline-pdf-translator.exe</code> と同じフォルダーに、同梱の翻訳モデル（<code>plamo-3-translate-0.8b-Q4_K_M.gguf</code>）およびOCR用ライブラリ（<code>pdf_ocr.dll</code>）が配置されている必要があります。</p>
-          </div>
-
           <h3 id="setup-macos">2.3. macOSへの導入と起動</h3>
-          <ol class="steps">
-            <li>ダウンロードした <code>offline-pdf-translator-macos-arm64-release.zip</code> を展開します。</li>
-            <li>展開されたフォルダー内の <code>Offline PDF Translator.app</code> を開いて起動します。</li>
-          </ol>
-
-          <div class="callout callout-important" id="mac-first-launch">
-            <div class="callout-title">重要</div>
-            <p>macOSで初回起動した際、開発元の確認に関する警告が表示され、起動の許可を求められる場合があります。入手元が<a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases/latest">公式のGitHubリリースページ</a>であることを確認したうえで、<a href="https://support.apple.com/ja-jp/102445">Appleサポートの手順</a>に従って起動を許可してください。</p>
-          </div>
-
-          <div class="callout callout-note">
-            <div class="callout-title">メモ</div>
-            <p>macOS版では、<code>Offline PDF Translator.app</code> と同じ階層に同梱の翻訳モデル（<code>plamo-3-translate-0.8b-Q4_K_M.gguf</code>）が配置されている状態で起動してください。</p>
-          </div>
+          <p>公開後はMacのApp Storeで「Offline PDF Translator」を選び、「入手」をクリックします。インストール後に「開く」をクリックすると起動します。モデルファイルを別に配置する必要はありません。</p>
 
           <h3 id="uninstall">2.4. アンインストール</h3>
           <ul>
-            <li><strong>Windows インストーラー版</strong>：Windowsの「設定」＞「アプリ」＞「インストールされているアプリ」から「Offline PDF Translator」を選択し、アンインストールを実行してください。</li>
-            <li><strong>Windows ポータブル版（ZIP）／macOS版（ZIP）</strong>：展開したフォルダーごと削除してください。本アプリケーションは設定ファイルやキャッシュを自動作成しないため、追加の削除作業は不要です。</li>
+            <li>Windowsでは「設定」＞「アプリ」から「Offline PDF Translator」をアンインストールします。</li>
+            <li>Macではアプリを終了し、Finderの「アプリケーション」で「Offline PDF Translator」をゴミ箱に移します。</li>
           </ul>
         </section>
 
@@ -484,7 +421,7 @@
 
           <h3 id="model-settings">5.3. 翻訳モデルの設定</h3>
           <p>本アプリケーションは、株式会社Preferred Networksが提供する翻訳モデル「PLaMo 3 Translate 0.8B」（ファイル名：<code>plamo-3-translate-0.8b-Q4_K_M.gguf</code>）を使用します。日本語を含む53言語に対応しています。</p>
-          <p>通常は配布パッケージに同梱されたモデルを自動検出して使用するため、初期設定は不要です。別のフォルダーに配置したGGUFモデルファイルを使用したい場合は、以下の手順で指定してください。</p>
+          <p>通常は配布パッケージに同梱されたモデルを自動検出して使用するため、初期設定は不要です。同じモデルのファイルを手元の別の場所から開く場合は、以下の手順で指定してください。</p>
           <ol class="steps">
             <li>「モデル設定」メニューの「モデルを選択…」（［Ctrl］+［,］／macOSは［⌘］+［,］）を選択します。</li>
             <li>OS標準のファイル選択ダイアログで、使用する <code>.gguf</code> ファイルを選びます。</li>
@@ -697,7 +634,7 @@
                 <tr>
                   <th scope="row">翻訳モデルに関するエラーが表示される</th>
                   <td>
-                    実行ファイル（macOSは <code>Offline PDF Translator.app</code>）と同じフォルダーに、同梱の <code>plamo-3-translate-0.8b-Q4_K_M.gguf</code> が配置されているかを確認してください。別の場所にモデルを配置している場合は、「<a href="#model-settings">5.3. 翻訳モデルの設定</a>」の手順でファイルを指定してください。
+                    同梱モデルを読み込めない場合はアプリを再インストールしてください。別の場所にモデルを配置している場合は、「<a href="#model-settings">5.3. 翻訳モデルの設定</a>」の手順でファイルを指定してください。
                   </td>
                 </tr>
                 <tr>
@@ -707,7 +644,7 @@
                 <tr>
                   <th scope="row">スキャンPDFの本文が正しく読み取れない</th>
                   <td>
-                    まずページの向きが正しいかを確認し、傾きや逆さ表示がある場合は「表示」メニューの「左回転」「右回転」で向きを整えてください。次に「<a href="#ocr-reading">5.2. 画像からの文字認識（OCR）</a>」を参照し、OCRの言語を手動で指定して読み直してください。Windowsポータブル版では、実行ファイルと同じフォルダーに <code>pdf_ocr.dll</code> があることも確認してください。
+                    まずページの向きが正しいかを確認し、傾きや逆さ表示がある場合は「表示」メニューの「左回転」「右回転」で向きを整えてください。次に「<a href="#ocr-reading">5.2. 画像からの文字認識（OCR）</a>」を参照し、OCRの言語を手動で指定して読み直してください。
                   </td>
                 </tr>
                 <tr>
@@ -759,7 +696,7 @@
 
         <nav class="page-end-nav" aria-label="ページ末尾ナビゲーション">
           <a href="#main">ページの先頭へ戻る</a>
-          <a href="./#download">ダウンロードページへ</a>
+          <a href="./#download">配布情報へ</a>
         </nav>
       </div>
     </div>
@@ -775,7 +712,7 @@
         <a href="./">トップページ</a>
         <a href="#licenses">ライセンス</a>
         <a href="https://github.com/matsuvr/pdf_side_by_side_translator">GitHubリポジトリ</a>
-        <a href="https://github.com/matsuvr/pdf_side_by_side_translator/releases">リリース一覧</a>
+        <a href="privacy.txt">プライバシーポリシー</a>
       </nav>
     </div>
     <p class="shell credit">本ガイドに掲載しているスクリーンショット内の日本語訳は、PLaMoによって生成されたものです。この生成物を利用してAIモデルを学習させた場合、そのモデルには<a href="https://github.com/matsuvr/pdf_side_by_side_translator/blob/main/licenses/PLaMo-Community-ja.txt#L59-L67">PLaMoコミュニティライセンス契約</a>の条件が適用されます。</p>

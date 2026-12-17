@@ -1,6 +1,5 @@
 """Build the native release packages on the target OS."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -9,10 +8,8 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 from xml.sax.saxutils import quoteattr
-from build import MAC, ROOT, TARGET, PRODUCT, EXE, build, copy_model, stage_reader_files, run
-from common import model_spec, sha256
+from common import EXE, MAC, OUTPUT, PRODUCT, ROOT, TARGET, model_spec, run, sha256, stage_resources, viewer_version
 from generate_icons import png
 
 
@@ -23,7 +20,7 @@ def verify_windows_startup(restored):
     exe = restored / (EXE + ".exe")
     for name in (exe.name, "pdf_ocr.dll", model_spec()["filename"]):
         if not (restored / name).is_file():
-            raise RuntimeError(f"Windows archive is missing {name}")
+            raise RuntimeError(f"Windows package is missing {name}")
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -63,7 +60,7 @@ def verify_windows_startup(restored):
                     raise ctypes.WinError(ctypes.get_last_error())
                 if process.wait(timeout=10) != 0:
                     raise RuntimeError("Extracted Windows viewer failed during shutdown")
-                print(f"Verified Windows startup from the extracted ZIP in {elapsed:.2f}s", file=sys.stderr)
+                print(f"Verified Windows startup from the unpacked MSIX in {elapsed:.2f}s", file=sys.stderr)
                 return
             time.sleep(0.1)
         raise RuntimeError("Extracted Windows viewer did not open its main window on the packaging desktop")
@@ -71,29 +68,6 @@ def verify_windows_startup(restored):
         if process.poll() is None:
             process.kill()
             process.wait()
-
-
-def write_verified_archive(stage, destination):
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
-        archive = Path(temp) / "release.zip"
-        restored = Path(temp) / "展開 テスト"
-        if MAC:
-            run(["ditto", "-c", "-k", stage, archive])
-            run(["ditto", "-x", "-k", archive, restored])
-            run(["codesign", "--verify", "--deep", "--strict", restored / (PRODUCT + ".app")])
-        else:
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-                for file in stage.rglob("*"):
-                    if file.is_file():
-                        z.write(file, file.relative_to(stage))
-            with zipfile.ZipFile(archive) as z:
-                z.extractall(restored)
-        for file in stage.rglob("*"):
-            if file.is_file() and sha256(file) != sha256(restored / file.relative_to(stage)):
-                raise RuntimeError("Archive verification failed: " + file.name)
-        if not MAC:
-            verify_windows_startup(restored)
-        archive.rename(destination)
 
 
 def find_windows_sdk_tool(name):
@@ -122,9 +96,7 @@ def windows_publisher(certificate):
 
 
 def write_windows_installer(stage, destination, makeappx, publisher):
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT))
-    version = next(p["version"] for p in metadata["packages"] if p["name"] == "pdf-windows-viewer")
+    version = viewer_version()
     if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
             or any(int(part) > 65535 for part in version.split("."))):
         raise ValueError(f"MSIX requires a three-part version with components in 0..65535: {version}")
@@ -143,68 +115,66 @@ def sign_windows(signtool, binary, certificate):
     run([signtool, "verify", "/pa", binary])
 
 
-def package(args):
-    if args.target != TARGET + "-release":
-        raise ValueError("Package on the target operating system.")
-    if (args.mac_identity or args.notary_profile) and not MAC:
-        raise ValueError("Apple signing requires a Mac.")
-    if args.notary_profile and not args.mac_identity:
-        raise ValueError("Notarization requires --mac-identity.")
-    if args.windows_cert and (sys.platform != "win32" or not re.fullmatch(r"[A-Fa-f0-9]{40}", args.windows_cert)):
+def build_msix(dist, model, certificate):
+    if not re.fullmatch(r"[A-Fa-f0-9]{40}", certificate):
         raise ValueError("Expected a Windows certificate thumbprint.")
-    if args.windows_installer and (sys.platform != "win32" or not args.windows_cert):
-        raise ValueError("MSIX packaging requires Windows and --windows-cert.")
-    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
-        raise ValueError("Commit reviewed changes before creating a release archive.")
-    signtool = find_windows_sdk_tool("signtool.exe") if args.windows_cert else None
-    makeappx = find_windows_sdk_tool("makeappx.exe") if args.windows_installer else None
-    publisher = windows_publisher(args.windows_cert) if makeappx else None
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    dist = ROOT / "dist" / args.target / revision[:12]
+    signtool = find_windows_sdk_tool("signtool.exe")
+    makeappx = find_windows_sdk_tool("makeappx.exe")
+    publisher = windows_publisher(certificate)
     dist.mkdir(parents=True, exist_ok=True)
-    archive = dist / ("offline-pdf-translator-" + args.target + ".zip")
     installer = dist / "offline-pdf-translator-windows-x64.msix"
-    destinations = [archive, installer] if makeappx else [archive]
-    for destination in destinations:
-        if destination.exists():
-            raise FileExistsError(destination)
+    if installer.exists():
+        raise FileExistsError(installer)
     with tempfile.TemporaryDirectory(dir=dist) as temp:
         temp = Path(temp)
+        target = "x86_64-pc-windows-msvc"
+        run(["cargo", "rustc", "--release", "--locked", "--target", target,
+             "--target-dir", ROOT / "target", "-p", "pdf-windows-viewer", "--bin", EXE,
+             "--", "-C", "target-feature=+crt-static"])
         stage = temp / "payload"
-        build(stage)
-        copy_model(args.model_file, stage)
-        stage_reader_files(stage)
-        (stage / "BUILD-INFO.json").write_text(json.dumps({"commit": revision, "target": args.target,
-            "cargo_lock_sha256": sha256(ROOT / "Cargo.lock")}, indent=2) + "\n")
-        bundle = stage / (PRODUCT + ".app")
-        if MAC and args.mac_identity:
-            for item in [bundle / "Contents/Frameworks/libpdf_ocr.dylib", bundle]:
-                run(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", args.mac_identity, item])
-            if args.notary_profile:
-                submission = Path(temp) / "notary.zip"
-                run(["ditto", "-c", "-k", "--keepParent", bundle, submission])
-                run(["xcrun", "notarytool", "submit", submission, "--keychain-profile", args.notary_profile, "--wait"])
-                run(["xcrun", "stapler", "staple", bundle])
-        if signtool:
-            for binary in [stage / (EXE + ".exe"), stage / "pdf_ocr.dll"]:
-                sign_windows(signtool, binary, args.windows_cert)
-        write_verified_archive(stage, temp / archive.name)
-        if makeappx:
-            msix = temp / installer.name
-            write_windows_installer(stage, msix, makeappx, publisher)
-            sign_windows(signtool, msix, args.windows_cert)
-        for destination in destinations:
-            (temp / destination.name).rename(destination)
-    for destination in destinations:
-        print(destination)
+        stage_resources(stage, model)
+        shutil.copy2(ROOT / "target" / target / "release" / (EXE + ".exe"), stage)
+        shutil.copy2(ROOT / "build/native/reader-ocr/bin/pdf_ocr.dll", stage)
+        for binary in [stage / (EXE + ".exe"), stage / "pdf_ocr.dll"]:
+            sign_windows(signtool, binary, certificate)
+        msix = temp / installer.name
+        write_windows_installer(stage, msix, makeappx, publisher)
+        sign_windows(signtool, msix, certificate)
+        restored = temp / "展開 テスト"
+        run([makeappx, "unpack", "/p", msix, "/d", restored, "/no"])
+        for file in stage.rglob("*"):
+            if file.is_file() and sha256(file) != sha256(restored / file.relative_to(stage)):
+                raise RuntimeError("MSIX verification failed: " + file.name)
+        verify_windows_startup(restored)
+        msix.rename(installer)
+    return installer
+
+
+def release_directory():
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
+        raise ValueError("Commit reviewed changes before creating a release.")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    return ROOT / "dist" / (TARGET + "-release") / revision[:12]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-file", type=Path, default=ROOT / model_spec()["filename"],
+                        help="PLaMo GGUF (defaults to the model in the repository root)")
+    if MAC:
+        from mac_store import build_archive
+        parser.add_argument("--team", help="Apple team ID for automatic signing. Omit for local testing.")
+        parser.add_argument("--build-number", default="1", help="Mac CFBundleVersion")
+        args = parser.parse_args()
+        output = release_directory() / args.build_number if args.team else OUTPUT
+        return build_archive(output, args.model_file, args.build_number, args.team)
+    if sys.platform == "win32":
+        parser.add_argument("--windows-cert", required=True,
+                            help="Code-signing certificate thumbprint in CurrentUser\\My")
+        args = parser.parse_args()
+        return build_msix(release_directory(), args.model_file, args.windows_cert)
+    parser.error("Run on Apple Silicon macOS or Windows x64.")
+
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--target", default=TARGET + "-release")
-    p.add_argument("--model-file", required=True, type=Path)
-    p.add_argument("--windows-cert", help="Code-signing certificate thumbprint in CurrentUser\\My")
-    p.add_argument("--windows-installer", action="store_true",
-                   help="Build a signed MSIX alongside the ZIP (requires --windows-cert)")
-    p.add_argument("--mac-identity")
-    p.add_argument("--notary-profile")
-    package(p.parse_args())
+    print(main())

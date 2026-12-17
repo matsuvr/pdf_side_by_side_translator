@@ -19,6 +19,11 @@ __pycache__/
 *.p12
 *.pfx
 *.key
+*.p8
+*.provisionprofile
+*.mobileprovision
+xcuserdata/
+*.xcodeproj/project.xcworkspace/
 
 
 /target/

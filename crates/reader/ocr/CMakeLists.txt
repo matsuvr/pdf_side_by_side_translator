@@ -78,7 +78,11 @@ endif()
 
 patched_source(tess_capi "${OPT_DEPENDENCIES}/Tesseract/src/api/capi.cpp"
     tesseract-memory-models.patch)
-add_library(pdf_ocr SHARED "${tess_capi}")
+if(WIN32)
+    add_library(pdf_ocr SHARED "${tess_capi}")
+else()
+    add_library(pdf_ocr STATIC "${tess_capi}")
+endif()
 target_link_libraries(pdf_ocr PRIVATE libtesseract)
 target_include_directories(pdf_ocr PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/third_party/image-tess/include")
 if(WIN32)
@@ -90,8 +94,6 @@ if(WIN32)
             TessBaseAPIInitWithModelReader CLD2_DetectChecked CLD2_Tag)
         target_link_options(pdf_ocr PRIVATE "LINKER:/EXPORT:${symbol}")
     endforeach()
-else()
-    target_link_options(pdf_ocr PRIVATE "LINKER:-u,_CLD2_DetectChecked")
 endif()
 if(MSVC)
     target_compile_options(pdf_ocr PRIVATE /utf-8)
@@ -134,8 +136,6 @@ if(WIN32)
         RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin"
         ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin")
 else()
-    set_target_properties(pdf_ocr PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
-        INSTALL_NAME_DIR "@rpath"
-        BUILD_WITH_INSTALL_RPATH ON)
+    set_target_properties(pdf_ocr libtesseract leptonica opt_cld2 PROPERTIES
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
 endif()

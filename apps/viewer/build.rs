@@ -25,10 +25,5 @@ fn main() {
     println!("cargo:rustc-link-arg={}", out.display());
 }
 
-#[cfg(target_os = "macos")]
-fn main() {
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(windows))]
 fn main() {}

@@ -69,7 +69,7 @@ def check_view(view, expected):
             assert marker in source, (marker, source)
             assert view.phase in (READY, ERROR)
             if view.phase == ERROR:
-                assert "アプリと同じフォルダーに" in view.message.value().decode("utf-8")
+                assert "「モデル設定」から plamo-3-translate-0.8b-Q4_K_M.gguf を選択してください。" in view.message.value().decode("utf-8")
         else:
             assert not source and view.phase in (EMPTY, ERROR)
         assert bool(translation.strip()) == (view.phase == READY)

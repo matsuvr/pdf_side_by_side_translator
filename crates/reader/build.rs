@@ -81,20 +81,21 @@ fn main() {
         compile.args(["--config", "Release"]);
     }
     run(&mut compile);
-    let bin = build.join("bin");
-    let lib_name = if cfg!(windows) {
-        "pdf_ocr.dll"
+    if cfg!(windows) {
+        let bin = build.join("bin");
+        fs::copy(bin.join("pdf_ocr.dll"), out.join("pdf_ocr.dll"))
+            .expect("stage OCR library for Cargo tests");
+        println!("cargo:rustc-link-search=native={}", out.display());
+        println!("cargo:rustc-link-search=native={}", bin.display());
+        println!("cargo:rustc-link-lib=dylib=pdf_ocr");
     } else {
-        "libpdf_ocr.dylib"
-    };
-    std::fs::copy(bin.join(lib_name), out.join(lib_name))
-        .expect("stage OCR library for Cargo tests");
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-search=native={}", bin.display());
-    println!("cargo:rustc-link-lib=dylib=pdf_ocr");
-    if cfg!(target_os = "macos") {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path");
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", bin.display());
+        println!(
+            "cargo:rustc-link-search=native={}",
+            build.join("lib").display()
+        );
+        for lib in ["pdf_ocr", "tesseract", "leptonica", "opt_cld2"] {
+            println!("cargo:rustc-link-lib=static={lib}");
+        }
     }
     for input in [
         "crates/reader/ocr",
