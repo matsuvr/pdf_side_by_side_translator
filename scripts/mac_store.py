@@ -52,6 +52,9 @@ def verify(archive, version, number, team=None):
     if record["CFBundleIdentifier"] != BUNDLE_ID or record["ApplicationPath"] != f"Applications/{PRODUCT}.app":
         raise ValueError("Expected a single viewer application in the Xcode archive")
     app = archive / "Products" / record["ApplicationPath"]
+    for entry in subprocess.check_output(["xattr", "-r", app], text=True).splitlines():
+        if entry.endswith(": com.apple.quarantine"):
+            raise ValueError(f"App Store rejects quarantined files (ITMS-91109): {entry}")
     contents = app / "Contents"
     resources = contents / "Resources"
     info = read_plist(contents / "Info.plist")

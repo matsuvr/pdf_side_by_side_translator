@@ -54,7 +54,9 @@ def stage_resources(output, model):
     spec = model_spec()
     if sha256(model) != spec["sha256"]:
         raise ValueError(f"Model checksum mismatch: {model}")
-    shutil.copyfile(model, output / spec["filename"])
+    # macOS copyfile can propagate quarantine even when metadata is excluded.
+    with model.open("rb") as source, (output / spec["filename"]).open("wb") as staged:
+        shutil.copyfileobj(source, staged, length=1024 * 1024)
     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
     for filename in ("PLaMo-Community-ja.txt", "PLaMo-Community-en.txt", "Rust-1.100.0-COPYRIGHT-library.html"):
         shutil.copyfile(ROOT / "licenses" / filename, output / filename)
