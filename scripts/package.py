@@ -9,7 +9,8 @@ import sys
 import tempfile
 import time
 from xml.sax.saxutils import quoteattr
-from common import EXE, MAC, OUTPUT, PRODUCT, ROOT, TARGET, model_spec, run, sha256, stage_resources, viewer_version
+from common import (EXE, MAC, OUTPUT, PRODUCT, ROOT, TARGET, model_spec, run, sha256,
+                    stage_resources, verify_ocr_models, viewer_version)
 from generate_icons import png
 
 
@@ -21,6 +22,7 @@ def verify_windows_startup(restored):
     for name in (exe.name, "pdf_ocr.dll", model_spec()["filename"]):
         if not (restored / name).is_file():
             raise RuntimeError(f"Windows package is missing {name}")
+    verify_ocr_models(restored)
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)

@@ -47,16 +47,38 @@ def viewer_version():
     return next(p["version"] for p in metadata["packages"] if p["name"] == "pdf-windows-viewer")
 
 
+def ocr_models():
+    from image_reading_assets import catalog
+
+    _, models = catalog()
+    for key, _, _, digest in models:
+        yield Path("tessdata") / (key + ".traineddata"), digest
+
+
+def verify_ocr_models(resources):
+    for relative, digest in ocr_models():
+        path = resources / relative
+        if not path.is_file() or sha256(path) != digest:
+            raise ValueError(f"Missing or invalid OCR model: {path}")
+
+
+def copy_model(source, target):
+    """Copy only model bytes so macOS quarantine attributes cannot enter the archive."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as src, target.open("wb") as dst:
+        shutil.copyfileobj(src, dst, length=1024 * 1024)
+
+
 def stage_resources(output, model):
     from collect_notices import collect
 
-    output.mkdir(parents=True, exist_ok=True)
     spec = model_spec()
     if sha256(model) != spec["sha256"]:
         raise ValueError(f"Model checksum mismatch: {model}")
-    # macOS copyfile can propagate quarantine even when metadata is excluded.
-    with model.open("rb") as source, (output / spec["filename"]).open("wb") as staged:
-        shutil.copyfileobj(source, staged, length=1024 * 1024)
+    copy_model(model, output / spec["filename"])
+    for relative, _ in ocr_models():
+        copy_model(WORK / "resources" / relative, output / relative)
+    verify_ocr_models(output)
     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
     for filename in ("PLaMo-Community-ja.txt", "PLaMo-Community-en.txt", "Rust-1.100.0-COPYRIGHT-library.html"):
         shutil.copyfile(ROOT / "licenses" / filename, output / filename)

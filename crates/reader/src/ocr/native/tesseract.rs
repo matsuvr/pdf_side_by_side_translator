@@ -1,6 +1,11 @@
 use super::{GrayPage, MAX_TEXT, OcrError, check_active, error};
+use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     ffi::{CStr, CString, c_char, c_int, c_void},
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
     ptr::{self, NonNull},
     time::Instant,
 };
@@ -65,22 +70,48 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+fn tessdata_directory() -> Option<PathBuf> {
+    #[cfg(test)]
+    let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.work/resources");
+    #[cfg(not(test))]
+    let resources = crate::app_directory().ok()?;
+    Some(resources.join("tessdata"))
+}
+
+fn model_metadata(name: &str) -> Option<(usize, [u8; 32])> {
+    include!(concat!(env!("OUT_DIR"), "/ocr_models.rs"))
+}
+
+fn load_model(directory: &Path, name: &str) -> Option<Vec<u8>> {
+    let name = name.replace('\\', "/");
+    let name = name.strip_prefix("./").unwrap_or(&name);
+    let (size, digest) = model_metadata(name)?;
+    let file = File::open(directory.join(name)).ok()?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size + 1).ok()?;
+    file.take(size as u64 + 1).read_to_end(&mut bytes).ok()?;
+    let actual: [u8; 32] = Sha256::digest(&bytes).into();
+    (bytes.len() == size && actual == digest).then_some(bytes)
+}
+
+thread_local! {
+    static MODEL_BYTES: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// # Safety
+/// The native reader supplies a NUL-terminated name and a writable length.
+/// It copies the returned bytes before the next callback or the end of initialization.
 unsafe extern "C" fn read_bundled_model(name: *const c_char, length: *mut usize) -> *const c_char {
     let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
         return ptr::null();
     };
-    let name = name.replace('\\', "/");
-    let path = name.strip_prefix("./").unwrap_or(&name);
-    let Some(key) = path.strip_suffix(".traineddata") else {
+    let Some(bytes) = tessdata_directory().and_then(|dir| load_model(&dir, name)) else {
         return ptr::null();
     };
-    let bytes: Option<&'static [u8]> = include!(concat!(env!("OUT_DIR"), "/ocr_models.rs"));
-    if let Some(bytes) = bytes {
-        unsafe { length.write(bytes.len()) };
-        bytes.as_ptr().cast()
-    } else {
-        ptr::null()
-    }
+    unsafe { length.write(bytes.len()) };
+    let data = bytes.as_ptr().cast();
+    MODEL_BYTES.set(bytes);
+    data
 }
 
 struct Engine(NonNull<TessBaseApi>);
@@ -96,6 +127,7 @@ impl Engine {
                 read_bundled_model,
             )
         };
+        MODEL_BYTES.set(Vec::new());
         (status == 0).then_some(engine)
     }
 
@@ -247,4 +279,18 @@ pub(super) fn recognize<F: Fn() -> bool>(
         return Err(error("読み取った文字が多すぎます。"));
     }
     Ok(String::from_utf8_lossy(text).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_ocr_only_loads_catalog_paths() {
+        let directory = tessdata_directory().unwrap();
+        assert!(load_model(&directory, r".\script\Latin.traineddata").is_some());
+        assert!(load_model(&directory, "../tessdata/eng.traineddata").is_none());
+        assert!(load_model(&directory, "script/../eng.traineddata").is_none());
+        assert!(load_model(&directory.join("script"), "eng.traineddata").is_none());
+    }
 }

@@ -7,6 +7,8 @@ PDFの原文と日本語訳を左右に並べて読める無料の閲覧アプ�
 - **Mac**　Apple Silicon 搭載の Mac、macOS 14 以降に対応します。Mac App Store での公開を準備中です。
 - **Windows**　Windows 10 バージョン 1809 以降または Windows 11 の x64 版に対応します。`offline-pdf-translator-windows-x64.msix` を開いてインストールします。
 
+翻訳モデル（GGUF）とOCRの言語データ（`tessdata`）は、Windows では MSIX 内の実行ファイルと同じ階層に、Mac ではアプリ内の `Contents/Resources` に同梱しています。初回起動時のダウンロードや展開は不要です。
+
 ## PDFを読む
 
 1. 「PDFを開く」で文書を選ぶと、左に原文、右に表示中のページの日本語訳が順に表示されます。

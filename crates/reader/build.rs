@@ -3,6 +3,12 @@
 mod llama_build;
 
 #[cfg(any(windows, target_os = "macos"))]
+fn sha256_bytes(hex: &str) -> [u8; 32] {
+    assert_eq!(hex.len(), 64);
+    std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("SHA-256 byte"))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn main() {
     use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
@@ -15,10 +21,7 @@ fn main() {
         let manifest = root.join("deps/models.json");
         let catalog: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-        let hex = catalog["sha256"].as_str().unwrap();
-        assert_eq!(hex.len(), 64);
-        let digest: [u8; 32] =
-            std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
+        let digest = sha256_bytes(catalog["sha256"].as_str().unwrap());
         let size = catalog["bytes"].as_u64().unwrap();
         fs::write(
             out.join("pfn_model.rs"),
@@ -38,25 +41,22 @@ fn main() {
     run(Command::new(python).arg(root.join("scripts/bootstrap_image_reading.py")));
     let catalog = fs::read_to_string(root.join("deps/image_reading_models.tsv"))
         .expect("read OCR model catalog");
-    let mut models = String::from("match key {\n");
+    let mut models = String::from("match name {\n");
     for row in catalog
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
     {
-        let key = row.split('\t').next().unwrap();
-        let path = root
-            .join(".work/resources/tessdata")
-            .join(format!("{key}.traineddata"));
-        writeln!(
-            models,
-            "{key:?} => Some(include_bytes!({:?})),",
-            path.to_str().unwrap()
-        )
-        .expect("write embedded OCR model reference");
+        let mut fields = row.split('\t');
+        let name = format!("{}.traineddata", fields.next().expect("OCR model key"));
+        let digest = sha256_bytes(fields.nth(2).expect("bundled OCR model digest"));
+        let path = root.join(".work/resources/tessdata").join(&name);
+        let size = fs::metadata(&path).expect("prepared OCR model").len();
+        writeln!(models, "{name:?} => Some(({size}, {digest:?})),")
+            .expect("write OCR model metadata");
         println!("cargo:rerun-if-changed={}", path.display());
     }
     models.push_str("_ => None,\n}\n");
-    fs::write(out.join("ocr_models.rs"), models).expect("write embedded OCR model map");
+    fs::write(out.join("ocr_models.rs"), models).expect("write OCR model metadata");
     let mut configure = Command::new("cmake");
     configure
         .arg("-S")

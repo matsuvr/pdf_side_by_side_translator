@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common import EXE, PRODUCT, ROOT, model_spec, run, sha256, stage_resources, viewer_version
+from common import EXE, PRODUCT, ROOT, model_spec, run, sha256, stage_resources, verify_ocr_models, viewer_version
 from prepare_gpui import prepare
 
 MAC = ROOT / "apps/macos"
@@ -76,6 +76,7 @@ def verify(archive, version, number, team=None):
     spec = model_spec()
     if sha256(resources / spec["filename"]) != spec["sha256"]:
         raise ValueError("Archived model checksum mismatch")
+    verify_ocr_models(resources)
     if read_plist(resources / "PrivacyInfo.xcprivacy") != read_plist(MAC / "PrivacyInfo.xcprivacy"):
         raise ValueError("Unexpected privacy manifest")
     for filename in (info["CFBundleIconFile"], "PLaMo-Community-ja.txt", "PLaMo-Community-en.txt",
