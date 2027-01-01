@@ -387,6 +387,7 @@ impl Viewer {
             Phase::ReadingImage if self.view.ocr_enabled => "読み取り中",
             Phase::Translating => "翻訳中",
             Phase::Ready => "完了",
+            Phase::Partial => "一部未翻訳",
             Phase::Paused if self.view.ocr_pending_language => "読み取り終了",
             Phase::Paused if self.view.ocr_enabled && !self.view.source.is_empty() => {
                 "読み取り結果"

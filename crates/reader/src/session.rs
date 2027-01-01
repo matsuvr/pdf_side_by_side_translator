@@ -29,6 +29,8 @@ pub enum Phase {
     Error,
     Password,
     Paused,
+    // Append to preserve the existing C ABI phase discriminants.
+    Partial,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -83,7 +85,7 @@ pub struct CommentView {
 impl CommentView {
     pub fn translated_label(&self) -> &str {
         match self.phase {
-            Phase::Ready | Phase::Error => &self.translation,
+            Phase::Ready | Phase::Partial | Phase::Error => &self.translation,
             Phase::Paused => "自動翻訳オフ",
             Phase::Translating => "翻訳中…",
             _ => "翻訳待ち",
@@ -582,9 +584,7 @@ impl Reader {
     }
 
     pub fn set_use_ocr_worker(&self, enabled: bool) {
-        self.shared
-            .use_ocr_worker
-            .store(enabled, Ordering::Release);
+        self.shared.use_ocr_worker.store(enabled, Ordering::Release);
     }
 
     fn submit(&self, action: Action) {
@@ -775,7 +775,10 @@ impl Reader {
 
     /// Reports whether the source byte offsets refer to the current PDF layout.
     pub fn source_has_selection_geometry(&self, source: &Arc<str>) -> bool {
-        Arc::ptr_eq(&self.shared.state.lock().unwrap().current_layout.text, source)
+        Arc::ptr_eq(
+            &self.shared.state.lock().unwrap().current_layout.text,
+            source,
+        )
     }
 
     pub fn selection_rects(&self, start: usize, end: usize) -> Vec<PdfRect> {
@@ -840,11 +843,7 @@ impl Reader {
              Model load seconds: {:.3}\n\
              Last translation seconds: {:.3}\n\
              Recent bounded diagnostic codes (no paths or document/model text):\n",
-            d.backend,
-            d.context,
-            d.threads,
-            d.model_load_seconds,
-            d.last_translation_seconds
+            d.backend, d.context, d.threads, d.model_load_seconds, d.last_translation_seconds
         );
         for line in &d.records {
             out.push_str(line);
@@ -874,7 +873,9 @@ impl Drop for Reader {
         {
             let mut state = self.shared.state.lock().unwrap();
             let page = state.view.page;
-            state.diagnostics.record(DiagnosticCode::SessionClosing, page, 0, 0.0);
+            state
+                .diagnostics
+                .record(DiagnosticCode::SessionClosing, page, 0, 0.0);
             state.search = Search::Idle;
             self.shared.generation.store(0, Ordering::Release);
             self.shared.tile_generation.fetch_add(1, Ordering::AcqRel);
@@ -1425,14 +1426,171 @@ struct TranslateFailure {
     reason: String,
 }
 
+const OMITTED_TRANSLATION: &str = "〔反復のため、この箇所の訳を省略〕";
+
+/// Byte ranges refer to our own generated omission markers, not text matched in
+/// the model's output. Keeping the source permits a retry without retranslating
+/// the correctly translated prefix or suffix.
+#[derive(Debug, PartialEq)]
+struct Omission {
+    start: usize,
+    end: usize,
+    source: String,
+}
+
+#[derive(Debug, PartialEq)]
+struct RecoveredTranslation {
+    text: String,
+    omissions: Vec<Omission>,
+}
+
+impl RecoveredTranslation {
+    fn phase(&self) -> Phase {
+        if self.omissions.is_empty() {
+            Phase::Ready
+        } else {
+            Phase::Partial
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.text.capacity()
+            + self.omissions.capacity() * std::mem::size_of::<Omission>()
+            + self
+                .omissions
+                .iter()
+                .map(|o| o.source.capacity())
+                .sum::<usize>()
+            + 128
+    }
+}
+
+/// Separate, small, session-local retry memo. Partial results never enter the
+/// success cache. A later generation may retry each entry once; repeated jobs
+/// in the same generation, or a second revisit, display the partial result.
+struct PartialEntry {
+    key: [u8; 32],
+    generation: u64,
+    retry_available: bool,
+    result: Arc<RecoveredTranslation>,
+}
+
+#[derive(Default)]
+struct PartialCache {
+    entries: VecDeque<PartialEntry>,
+}
+
+impl PartialCache {
+    fn take_for_visit(
+        &mut self,
+        key: &[u8; 32],
+        generation: u64,
+    ) -> Option<(Arc<RecoveredTranslation>, bool)> {
+        let i = self.entries.iter().position(|e| &e.key == key)?;
+        let mut entry = self.entries.remove(i)?;
+        let retry = entry.retry_available && entry.generation != generation;
+        if retry {
+            // Consume the budget before inference, including cancellation.
+            entry.retry_available = false;
+        }
+        let result = entry.result.clone();
+        self.entries.push_back(entry);
+        Some((result, retry))
+    }
+
+    fn remove(&mut self, key: &[u8; 32]) {
+        self.entries.retain(|e| &e.key != key);
+    }
+
+    fn insert(
+        &mut self,
+        key: [u8; 32],
+        generation: u64,
+        result: Arc<RecoveredTranslation>,
+        retry_available: bool,
+    ) {
+        const BYTE_LIMIT: usize = 8 * 1024 * 1024;
+        const ENTRY_LIMIT: usize = 64;
+        self.remove(&key);
+        let bytes = result.bytes();
+        if bytes > BYTE_LIMIT {
+            return;
+        }
+        self.entries.push_back(PartialEntry {
+            key,
+            generation,
+            result,
+            retry_available,
+        });
+        while self.entries.len() > ENTRY_LIMIT
+            || self.entries.iter().map(|e| e.result.bytes()).sum::<usize>() > BYTE_LIMIT
+        {
+            self.entries.pop_front();
+        }
+    }
+}
+
+fn cancelled_failure() -> TranslateFailure {
+    TranslateFailure {
+        partial: String::new(),
+        reason: "cancelled".into(),
+    }
+}
+
+/// Replace only recorded omissions, preserving all successful text verbatim.
+/// A failed or still-looping retry leaves a marker; cancellation publishes no
+/// replacement. Retry budget is tracked by the caller, not by the model.
+fn retry_omissions(
+    prior: &RecoveredTranslation,
+    cancelled: impl Fn() -> bool,
+    mut generate: impl FnMut(&str, &dyn Fn() -> bool, &mut dyn FnMut(&str)) -> Result<String, String>,
+) -> Result<RecoveredTranslation, TranslateFailure> {
+    let mut text = String::new();
+    let mut omissions = Vec::new();
+    let mut cursor = 0;
+    for omission in &prior.omissions {
+        if cancelled() {
+            return Err(cancelled_failure());
+        }
+        text.push_str(&prior.text[cursor..omission.start]);
+        let start = text.len();
+        match translate_with_recovery(&omission.source, &cancelled, &mut generate, |_| {}) {
+            Ok(recovered) if !recovered.text.trim().is_empty() => {
+                text.push_str(&recovered.text);
+                omissions.extend(recovered.omissions.into_iter().map(|o| Omission {
+                    start: start + o.start,
+                    end: start + o.end,
+                    source: o.source,
+                }));
+            }
+            Err(failure) if failure.reason == "cancelled" => return Err(failure),
+            _ => {
+                text.push_str(&prior.text[omission.start..omission.end]);
+                omissions.push(Omission {
+                    start,
+                    end: text.len(),
+                    source: omission.source.clone(),
+                });
+            }
+        }
+        cursor = omission.end;
+    }
+    text.push_str(&prior.text[cursor..]);
+    if cancelled() {
+        return Err(cancelled_failure());
+    }
+    Ok(RecoveredTranslation { text, omissions })
+}
+
 fn translate_with_recovery(
     source: &str,
     cancelled: impl Fn() -> bool,
     mut generate: impl FnMut(&str, &dyn Fn() -> bool, &mut dyn FnMut(&str)) -> Result<String, String>,
     mut preview: impl FnMut(&str),
-) -> Result<String, TranslateFailure> {
+) -> Result<RecoveredTranslation, TranslateFailure> {
     let mut pending = vec![source];
     let mut complete = String::new();
+    let mut omissions = Vec::new();
     while let Some(part) = pending.pop() {
         if cancelled() {
             return Err(TranslateFailure {
@@ -1473,7 +1631,12 @@ fn translate_with_recovery(
                 let (left, right) = part.split_at(mid);
                 pending.extend([right.trim(), left.trim()]);
             } else {
-                complete.push_str("〔反復のため、この箇所の訳を省略〕");
+                complete.push_str(OMITTED_TRANSLATION);
+                omissions.push(Omission {
+                    start,
+                    end: complete.len(),
+                    source: part.to_owned(),
+                });
             }
             preview(&complete);
         } else {
@@ -1491,7 +1654,10 @@ fn translate_with_recovery(
             }
         }
     }
-    Ok(complete)
+    Ok(RecoveredTranslation {
+        text: complete,
+        omissions,
+    })
 }
 
 fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf) {
@@ -1500,6 +1666,7 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
     let mut loaded_path: Option<PathBuf> = None;
     let mut load_failure: Option<(u64, String)> = None;
     let mut cache = Cache::new();
+    let mut partial_cache = PartialCache::default();
     for ToTranslate {
         id,
         page,
@@ -1519,7 +1686,7 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
         }
         profiling::scope!("Reader::translate page");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            || -> Result<Arc<str>, TranslateFailure> {
+            || -> Result<(Phase, Arc<str>), TranslateFailure> {
                 let selected = selected.as_ref().unwrap_or(&path);
                 if model.is_none() || loaded_path.as_ref() != Some(selected) {
                     if let Some((_, reason)) = load_failure
@@ -1580,7 +1747,7 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
                 hash.update(source.as_bytes());
                 let key = hash.finalize().into();
                 if let Some(hit) = cache.get(&key) {
-                    return Ok(hit);
+                    return Ok((Phase::Ready, hit));
                 }
                 if !shared.active(id) {
                     return Err(TranslateFailure {
@@ -1589,42 +1756,74 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
                     });
                 }
                 let trans_start = Instant::now();
-                let mut last_publish: Option<Instant> = None;
-                let text = translate_with_recovery(
-                    &source,
-                    || !shared.active(id),
-                    |part, stop, emit| model.as_mut().unwrap().translate(part, easy, stop, emit),
-                    |partial| {
-                        let now = Instant::now();
-                        if last_publish.is_none_or(|last| {
-                            now.duration_since(last) >= Duration::from_millis(75)
-                        }) {
-                            profiling::scope!("Reader::publish translation");
-                            last_publish = Some(now);
-                            if comment.is_none() {
-                                shared.update(id, |v| v.translation = partial.into());
+                let prior = partial_cache.take_for_visit(&key, id);
+                let retrying = prior.is_some();
+                let recovered = if let Some((prior, retry)) = prior {
+                    if !retry {
+                        return Ok((Phase::Partial, prior.text.as_str().into()));
+                    }
+                    // Leave the existing partial text visible during the retry.
+                    if comment.is_none() {
+                        shared.update(id, |v| v.translation = prior.text.as_str().into());
+                    }
+                    retry_omissions(
+                        &prior,
+                        || !shared.active(id),
+                        |part, stop, emit| {
+                            model.as_mut().unwrap().translate(part, easy, stop, emit)
+                        },
+                    )?
+                } else {
+                    let mut last_publish: Option<Instant> = None;
+                    translate_with_recovery(
+                        &source,
+                        || !shared.active(id),
+                        |part, stop, emit| {
+                            model.as_mut().unwrap().translate(part, easy, stop, emit)
+                        },
+                        |partial| {
+                            let now = Instant::now();
+                            if last_publish.is_none_or(|last| {
+                                now.duration_since(last) >= Duration::from_millis(75)
+                            }) {
+                                profiling::scope!("Reader::publish translation");
+                                last_publish = Some(now);
+                                if comment.is_none() {
+                                    shared.update(id, |v| v.translation = partial.into());
+                                }
                             }
-                        }
-                    },
-                )?;
+                        },
+                    )?
+                };
                 let elapsed = trans_start.elapsed().as_secs_f64();
-                if text.trim().is_empty() {
+                if recovered.text.trim().is_empty() {
                     shared.record_diag(DiagnosticCode::PageTranslated, page, 2, elapsed);
                     return Err(TranslateFailure {
                         partial: String::new(),
                         reason: "訳文を生成できませんでした。".into(),
                     });
                 }
+                let phase = recovered.phase();
                 {
                     let mut state = shared.state.lock().unwrap();
                     state.diagnostics.last_translation_seconds = elapsed;
-                    state
-                        .diagnostics
-                        .record(DiagnosticCode::PageTranslated, page, 0, elapsed);
+                    state.diagnostics.record(
+                        DiagnosticCode::PageTranslated,
+                        page,
+                        if phase == Phase::Ready { 0 } else { 3 },
+                        elapsed,
+                    );
                 }
-                let value: Arc<str> = text.into();
-                cache.insert(key, value.clone());
-                Ok(value)
+                if phase == Phase::Ready {
+                    partial_cache.remove(&key);
+                    let value: Arc<str> = recovered.text.into();
+                    cache.insert(key, value.clone());
+                    Ok((phase, value))
+                } else {
+                    let value: Arc<str> = recovered.text.as_str().into();
+                    partial_cache.insert(key, id, Arc::new(recovered), !retrying);
+                    Ok((phase, value))
+                }
             },
         ));
         let result = result.unwrap_or_else(|_| {
@@ -1639,8 +1838,8 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
             shared.update(id, |v| {
                 let row = &mut Arc::make_mut(&mut v.comments)[index];
                 match result {
-                    Ok(text) => {
-                        row.phase = Phase::Ready;
+                    Ok((phase, text)) => {
+                        row.phase = phase;
                         row.translation = text;
                     }
                     Err(failure) => {
@@ -1657,9 +1856,9 @@ fn translate_loop(shared: Arc<Shared>, rx: Receiver<ToTranslate>, path: PathBuf)
             continue;
         }
         match result {
-            Ok(text) => shared.update(id, |v| {
+            Ok((phase, text)) => shared.update(id, |v| {
                 v.translation = text;
-                v.phase = Phase::Ready;
+                v.phase = phase;
             }),
             Err(failure) => {
                 if failure.reason != "cancelled" {

@@ -60,5 +60,5 @@ ReaderSnapshot *reader_poll(Reader *, uint64_t after_revision, uint64_t drawn_im
 uint32_t reader_snapshot_comment(const ReaderSnapshot *, size_t index, ReaderComment *out);
 void reader_snapshot_free(ReaderSnapshot *);
 enum ReaderPhase { ReaderIdle, ReaderLoading, ReaderReadingImage, ReaderTranslating,
-                   ReaderReady, ReaderEmpty, ReaderError, ReaderPassword, ReaderPaused };
+                   ReaderReady, ReaderEmpty, ReaderError, ReaderPassword, ReaderPaused, ReaderPartial };
 #endif

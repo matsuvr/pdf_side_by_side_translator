@@ -33,13 +33,126 @@ mod session {
         )
         .unwrap();
         assert_eq!(
-            translation,
+            translation.text,
             "最初。\n〔反復のため、この箇所の訳を省略〕\n最後。"
+        );
+        assert_eq!(translation.phase(), Phase::Partial);
+        assert_eq!(translation.omissions.len(), 1);
+        assert_eq!(translation.omissions[0].source, "Stuck.");
+        let omitted = &translation.omissions[0];
+        assert_eq!(
+            &translation.text[omitted.start..omitted.end],
+            OMITTED_TRANSLATION
+        );
+        let mut retry_calls = Vec::new();
+        let recovered = retry_omissions(
+            &translation,
+            || false,
+            |part, _, _| {
+                retry_calls.push(part.to_owned());
+                Ok("復旧。".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(retry_calls, ["Stuck."]);
+        assert_eq!(recovered.phase(), Phase::Ready);
+        assert_eq!(recovered.text, "最初。\n復旧。\n最後。");
+        let failed =
+            retry_omissions(&translation, || false, |_, _, _| Err("model error".into())).unwrap();
+        assert_eq!(failed, translation);
+        assert_eq!(
+            retry_omissions(&translation, || true, |_, _, _| panic!("cancelled"))
+                .unwrap_err()
+                .reason,
+            "cancelled"
         );
         assert_eq!(calls.iter().filter(|p| p.as_str() == "First.").count(), 1);
         assert!(!repeating_suffix(&line.repeat(3)));
         assert!(!repeating_suffix(&"…".repeat(100)));
         assert!(!repeating_suffix("第一章　125\n第二章　126\n第三章　127"));
+    }
+
+    #[test]
+    fn multiple_omissions_keep_order_and_utf8_offsets_on_partial_retry() {
+        // This marker-looking text came from a successful model result and
+        // must not be treated as an omission.
+        let literal = format!("訳中の文字列 {OMITTED_TRANSLATION}。\n");
+        let text = format!("{literal}{OMITTED_TRANSLATION}\n中間。\n{OMITTED_TRANSLATION}\n末尾。");
+        let first = literal.len();
+        let second = first + OMITTED_TRANSLATION.len() + "\n中間。\n".len();
+        let original = RecoveredTranslation {
+            text,
+            omissions: vec![
+                Omission {
+                    start: first,
+                    end: first + OMITTED_TRANSLATION.len(),
+                    source: "A".into(),
+                },
+                Omission {
+                    start: second,
+                    end: second + OMITTED_TRANSLATION.len(),
+                    source: "B".into(),
+                },
+            ],
+        };
+        let mut invoked = Vec::new();
+        let retried = retry_omissions(
+            &original,
+            || false,
+            |source, _, _| {
+                invoked.push(source.to_owned());
+                Ok(if source == "A" {
+                    "復旧成功".into()
+                } else {
+                    String::new()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(invoked, ["A", "B"]);
+        assert_eq!(retried.phase(), Phase::Partial);
+        assert_eq!(
+            retried.text,
+            format!("{literal}復旧成功\n中間。\n{OMITTED_TRANSLATION}\n末尾。")
+        );
+        assert_eq!(retried.omissions.len(), 1);
+        let remaining = &retried.omissions[0];
+        assert_eq!(remaining.source, "B");
+        assert_eq!(
+            &retried.text[remaining.start..remaining.end],
+            OMITTED_TRANSLATION
+        );
+    }
+
+    #[test]
+    fn partial_memo_is_bounded_and_never_retries_twice_for_a_resident_key() {
+        let mut memo = PartialCache::default();
+        let key = [1; 32];
+        let text = OMITTED_TRANSLATION.to_owned();
+        let result = Arc::new(RecoveredTranslation {
+            omissions: vec![Omission {
+                start: 0,
+                end: text.len(),
+                source: "Stuck.".into(),
+            }],
+            text,
+        });
+        memo.insert(key, 10, result.clone(), true);
+        assert!(!memo.take_for_visit(&key, 10).unwrap().1);
+        assert!(memo.take_for_visit(&key, 11).unwrap().1);
+        assert!(!memo.take_for_visit(&key, 12).unwrap().1);
+        // Even a cancelled retry has consumed the attempt. No unbounded loops.
+        for n in 2..=65 {
+            memo.insert([n; 32], 10, result.clone(), true);
+        }
+        assert!(memo.take_for_visit(&key, 13).is_none());
+        let oversized = Arc::new(RecoveredTranslation {
+            text: "x".repeat(8 * 1024 * 1024),
+            omissions: vec![],
+        });
+        memo.insert([66; 32], 10, oversized, true);
+        assert!(memo.take_for_visit(&[66; 32], 11).is_none());
+        assert_eq!(memo.entries.len(), 64);
     }
 
     #[test]
@@ -247,7 +360,14 @@ mod document {
 
     impl Document {
         pub fn comments(&self, page: usize) -> Result<Vec<PdfComment>, String> {
-            Ok(if self.0 == "comments" && page == 0 {
+            Ok(if self.0 == "partial" && page == 0 {
+                ["First. Stuck. Last.", "Note. Missing. End."]
+                    .map(|s| PdfComment {
+                        source: s.into(),
+                        rects: Arc::default(),
+                    })
+                    .to_vec()
+            } else if self.0 == "comments" && page == 0 {
                 ["First note", "Second note"]
                     .map(|s| PdfComment {
                         source: s.into(),
@@ -262,7 +382,7 @@ mod document {
             match path.to_str() {
                 Some(
                     name @ ("damaged" | "blank" | "replacement-marks" | "oversize" | "search"
-                    | "multi-match" | "und-doc" | "viewport" | "comments"),
+                    | "multi-match" | "und-doc" | "viewport" | "comments" | "partial"),
                 ) => Ok(Self(name.to_owned())),
                 Some("locked") => Err(OpenError::Password),
                 _ => Err(OpenError::Message("unknown test document".into())),
@@ -271,7 +391,7 @@ mod document {
         pub fn count(&self) -> usize {
             if matches!(
                 self.0.as_str(),
-                "damaged" | "oversize" | "multi-match" | "viewport" | "comments"
+                "damaged" | "oversize" | "multi-match" | "viewport" | "comments" | "partial"
             ) {
                 2
             } else {
@@ -322,6 +442,7 @@ mod document {
                 "replacement-marks" => " \u{fffd}\n\u{fffd} ".to_owned(),
                 "multi-match" if page == 0 => "alpha beta alpha gamma".to_owned(),
                 "multi-match" => "second alpha page".to_owned(),
+                "partial" if page == 0 => "First. Stuck. Last.".to_owned(),
                 _ => format!("PDF page {page}"),
             };
             Ok(PageLayout {
@@ -388,6 +509,8 @@ mod engine {
     pub struct Translator {
         info: ModelInfo,
         fail_mid_stream: bool,
+        partial_mode: bool,
+        attempts: std::collections::HashMap<String, usize>,
     }
     impl Translator {
         pub fn open(path: &Path) -> Result<Self, String> {
@@ -395,7 +518,13 @@ mod engine {
                 Err("invalid model".into())
             } else {
                 let mut digest = [0u8; 32];
-                for (i, b) in path.to_string_lossy().as_bytes().iter().take(32).enumerate() {
+                for (i, b) in path
+                    .to_string_lossy()
+                    .as_bytes()
+                    .iter()
+                    .take(32)
+                    .enumerate()
+                {
                     digest[i] = *b;
                 }
                 Ok(Self {
@@ -406,6 +535,8 @@ mod engine {
                         digest,
                     },
                     fail_mid_stream: path.ends_with("limit-model"),
+                    partial_mode: path.ends_with("partial-model"),
+                    attempts: Default::default(),
                 })
             }
         }
@@ -416,9 +547,27 @@ mod engine {
             &mut self,
             source: &str,
             easy: bool,
-            _: impl Fn() -> bool,
+            stop: impl Fn() -> bool,
             mut emit: impl FnMut(&str),
         ) -> Result<String, String> {
+            if self.partial_mode {
+                let attempt = self.attempts.entry(source.to_owned()).or_default();
+                *attempt += 1;
+                // Multi-sentence chunks containing either stubborn sentence loop.
+                // Stuck. recovers once revisited; Missing. never recovers.
+                if source.contains("Missing.")
+                    || (source.contains("Stuck.") && (source != "Stuck." || *attempt == 1))
+                {
+                    for _ in 0..10 {
+                        if stop() {
+                            return Err("cancelled".into());
+                        }
+                        emit("同じ一行です。\n");
+                    }
+                    panic!("loop never interrupted");
+                }
+                return Ok(format!("訳({source}, attempt {attempt})"));
+            }
             if self.fail_mid_stream {
                 emit("途中までの訳文");
                 return Err("ページの翻訳が生成上限に達しました。".into());
@@ -438,11 +587,14 @@ fn settled(reader: &Reader) -> View {
         if let Some(v) = reader.view(u64::MAX)
             && matches!(
                 v.phase,
-                Phase::Ready | Phase::Error | Phase::Empty | Phase::Paused
+                Phase::Ready | Phase::Partial | Phase::Error | Phase::Empty | Phase::Paused
             )
-            && v.comments
-                .iter()
-                .all(|c| matches!(c.phase, Phase::Ready | Phase::Paused | Phase::Error))
+            && v.comments.iter().all(|c| {
+                matches!(
+                    c.phase,
+                    Phase::Ready | Phase::Partial | Phase::Paused | Phase::Error
+                )
+            })
         {
             return v;
         }
@@ -749,4 +901,47 @@ fn translation_settings_preserve_page_and_reuse_the_matching_style() {
     let view = reader.view(u64::MAX).unwrap();
     assert_eq!(view.phase, Phase::Idle);
     assert!(view.png.is_empty() && view.source.is_empty() && view.translation.is_empty());
+}
+
+#[test]
+fn partial_body_and_comments_retry_only_omissions_once_on_revisit() {
+    let reader = Reader::new("partial-model".into()).unwrap();
+    reader.open("partial".into(), String::new());
+    let first = settled(&reader);
+    assert_eq!(first.phase, Phase::Partial);
+    let initial = "訳(First., attempt 1)\n〔反復のため、この箇所の訳を省略〕\n訳(Last., attempt 1)";
+    assert_eq!(&*first.translation, initial);
+    // The identical comment in the same visit must not use the retry budget.
+    assert_eq!(first.comments[0].phase, Phase::Partial);
+    assert_eq!(first.comments[0].translated_label(), initial);
+    assert_eq!(first.comments[1].phase, Phase::Partial);
+    let stubborn = first.comments[1].translation.clone();
+
+    reader.page(2);
+    assert_eq!(settled(&reader).phase, Phase::Ready);
+    reader.page(1);
+    let second = settled(&reader);
+    assert_eq!(second.phase, Phase::Ready);
+    assert_eq!(
+        &*second.translation,
+        "訳(First., attempt 1)\n訳(Stuck., attempt 2)\n訳(Last., attempt 1)"
+    );
+    assert_eq!(second.comments[0].phase, Phase::Ready);
+    assert!(std::sync::Arc::ptr_eq(
+        &second.translation,
+        &second.comments[0].translation
+    ));
+    assert_eq!(second.comments[1].phase, Phase::Partial);
+    assert_eq!(second.comments[1].translation, stubborn);
+
+    reader.page(2);
+    settled(&reader);
+    reader.page(1);
+    let third = settled(&reader);
+    assert!(std::sync::Arc::ptr_eq(
+        &third.translation,
+        &second.translation
+    ));
+    assert_eq!(third.comments[1].translation, stubborn);
+    assert_eq!(third.comments[1].phase, Phase::Partial);
 }

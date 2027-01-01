@@ -192,6 +192,11 @@ impl Viewer {
             let active = self.comments.selected.as_mut().filter(|s| s.index == index);
             let selected = active.is_some();
             let label = side.label(row);
+            let partial = if side == CommentSide::Translated && row.phase == Phase::Partial {
+                " 一部未翻訳"
+            } else {
+                ""
+            };
             let active_text = active.filter(|s| s.side == side);
             let highlight = active_text
                 .as_ref()
@@ -207,7 +212,7 @@ impl Viewer {
                 div()
                     .id((id, index))
                     .role(Role::ListBoxOption)
-                    .aria_label(format!("{} {} {}", title, index + 1, label))
+                    .aria_label(format!("{} {}{} {}", title, index + 1, partial, label))
                     .aria_selected(selected)
                     .when(selected, |d| {
                         d.aria_active_descendant()
@@ -239,9 +244,10 @@ impl Viewer {
                             .text_size(px(12.))
                             .text_color(rgb(colors.muted))
                             .child(format!(
-                                "#{}{}",
+                                "#{}{}{}",
                                 index + 1,
-                                if selected { " 選択中" } else { "" }
+                                if selected { " 選択中" } else { "" },
+                                partial
                             )),
                     )
                     .child(text)
