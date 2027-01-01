@@ -73,7 +73,7 @@ module reader {
   }
 
   pure val events = Set("opened", "password", "rendered", "text", "blank", "damaged",
-                        "recognized", "noText", "failed", "inferred", "publishResult")
+                        "recognized", "noText", "failed", "inferred", "partialInferred", "publishResult")
   action onResult(event: str, delayed: bool): bool = any {
     all { work == "open", event == "opened", publish(loading(view, 1), "render", delayed) },
     all { work == "open", event == "password",
@@ -95,8 +95,11 @@ module reader {
     all { Set("open", "render", "extract", "translate").contains(work), event == "failed",
           publish({ ...view, phase: "Error" }, "none", delayed) },
     all { work == "translate", event == "inferred", immediate(view, "publishTranslation") },
+    all { work == "translate", event == "partialInferred", immediate(view, "publishPartial") },
     all { work == "publishTranslation", event == "publishResult",
           publish({ ...view, phase: "Ready", translation: view.source }, "none", delayed) },
+    all { work == "publishPartial", event == "publishResult",
+          publish({ ...view, phase: "Partial", translation: view.source }, "none", delayed) },
   }
   action worker = {
     nondet delayed = Bool.oneOf()
@@ -121,7 +124,7 @@ module reader {
     view.image == 0 or (view.page > 0 and view.image == key),
     view.source == 0 or (view.image != 0 and view.source == view.image),
     view.translation == 0 or view.translation == view.source,
-    view.phase == "Ready" implies view.translation != 0,
+    Set("Ready", "Partial").contains(view.phase) implies view.translation != 0,
     view.phase == "Translating" implies view.source != 0,
     view.phase == "Empty" implies (view.image != 0 and view.source == 0),
     view.phase == "Password" implies (view.page == 0 and view.image == 0),
@@ -138,6 +141,15 @@ module reader {
     .then(deliver).expect(view.phase == "Ready" and view.translation == origin(1, 1))
     .then(search).then(searchResult(1, false))
     .expect(view.phase == "Ready" and view.translation == origin(1, 1) and work == "none")
+  run partialTranslationTest = renderedPage.then(onResult("text", false))
+    .then(onResult("partialInferred", false)).then(onResult("publishResult", true))
+    .then(deliver).expect(view.phase == "Partial" and view.translation == origin(1, 1))
+    .then(search).then(searchResult(1, false))
+    .expect(view.phase == "Partial" and view.translation == origin(1, 1) and work == "none")
+  run stalePartialTest = renderedPage.then(onResult("text", false))
+    .then(onResult("partialInferred", false)).then(onResult("publishResult", true))
+    .then(navigate(2)).then(deliver)
+    .expect(view.phase == "Loading" and view.translation == 0)
   run lateTranslationTest = successfulInference.then(onResult("publishResult", true))
     .expect(ticket == "current").then(navigate(2)).then(navigate(1))
     .then(deliver).expect(view.phase == "Loading" and view.translation == 0)

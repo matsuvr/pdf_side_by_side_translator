@@ -70,8 +70,10 @@ pub(super) fn text_in_frame(view: &View) {
         {
             marks.ocr.get_or_insert_with(Instant::now);
         }
-        if matches!(view.phase, Phase::Translating | Phase::Ready)
-            && !view.translation.trim().is_empty()
+        if matches!(
+            view.phase,
+            Phase::Translating | Phase::Ready | Phase::Partial
+        ) && !view.translation.trim().is_empty()
         {
             marks.translation.get_or_insert_with(|| {
                 profiling::scope!("Benchmark first translated text in frame");
